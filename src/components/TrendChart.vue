@@ -15,6 +15,7 @@ import {
 } from 'chart.js'
 import { INTENSITIES, EXERCISE_CATEGORIES, live } from '../data/presets.js'
 import { compliance, complianceDefs, dayFlags, windowKeys } from '../data/report.js'
+import { RULES, proteinLevelsFor, proteinReached, proteinStatus } from '../data/targetRules.js'
 import { exerciseWeek, isPostMealLog, logCredit } from '../data/exercise.js'
 
 Chart.register(
@@ -32,18 +33,20 @@ Chart.register(
 
 const props = defineProps({
   days: { type: Object, required: true }, // { 'YYYY-MM-DD': day }
+  labs: { type: Array, default: () => [] }, // kidney labs decide the protein levels
 })
 
 const range = ref(14)
-// One canvas per chart: carbs + saturated fat, water, exercise.
+// One canvas per chart: carbs + saturated fat, protein, water, exercise.
 const macroCanvas = ref(null)
+const proteinCanvas = ref(null)
 const waterCanvas = ref(null)
 const exerciseCanvas = ref(null)
 // Chart section wrappers (scorecard click scrolls to the related chart).
 const macroSection = ref(null)
 const waterSection = ref(null)
 const exerciseSection = ref(null)
-const charts = { macro: null, water: null, exercise: null }
+const charts = { macro: null, protein: null, water: null, exercise: null }
 
 /** Recorded days inside a calendar window (not "the last N records": a week without logs must not pull in older days). */
 function daysIn(keys) {
@@ -59,6 +62,9 @@ const COLORS = {
   carbsOk: 'rgba(251,146,60,0.85)', // orange: inside carbsMin–carbsMax
   carbsHigh: 'rgba(244,63,94,0.8)', // red: > carbsMax
   carbsLow: 'rgba(234,179,8,0.9)', // yellow: < carbsMin (ketoacidosis risk on an SGLT-2 inhibitor)
+  proteinBars: ['#cbd5e1', '#c7d2fe', '#818cf8', '#4338ca'], // by levels reached: below general, general, training, muscle
+  proteinLines: ['#64748b', '#6366f1', '#312e81'],
+  proteinOver: 'rgba(244,63,94,0.8)', // red: above the kidney limit
   exAerobic: '#0d9488', // dark teal: moderate-or-higher aerobic (moderate-equivalent minutes)
   exUnrated: 'rgba(100,116,139,0.55)', // slate: aerobic without an intensity rating (old logs), counted as moderate
   exLight: 'rgba(13,148,136,0.3)', // light teal: light activity
@@ -96,6 +102,7 @@ function waterStatus(d, t) {
   if (d.hydration_cc > t.hydrationMax) return '高於上限'
   return '安全區內'
 }
+const proteinInfo = computed(() => proteinLevelsFor(props.labs))
 /** Rolling 7-day exercise totals ending at each charted day (days before the window are included). */
 const weekSeries = computed(() => series.value.map((d) => exerciseWeek(props.days, d.date)))
 
@@ -265,6 +272,45 @@ function buildMacroData() {
         pointRadius: 0,
         order: 1,
       },
+    ],
+  }
+}
+
+// ---------- Protein: daily bars + one line per reference level (current body weight) ----------
+function buildProteinData() {
+  const info = proteinInfo.value
+  const s = series.value
+  const kidney = info.kidney.length > 0
+  const color = (g) =>
+    kidney ? (g > info.levels[0].grams ? COLORS.proteinOver : COLORS.proteinBars[2]) : COLORS.proteinBars[proteinReached(g, info)]
+  return {
+    labels: labels(),
+    datasets: [
+      {
+        type: 'bar',
+        label: '蛋白質 (g)',
+        tipName: '蛋白質',
+        unit: 'g',
+        tipStatus: s.map((d) => (d.meals_analyzed ? proteinStatus(d.protein_g, info) : '未記錄')),
+        data: s.map((d) => (d.meals_analyzed ? d.protein_g : null)),
+        yAxisID: 'yProtein',
+        backgroundColor: s.map((d) => color(d.protein_g)),
+        legendItems: [{ text: '蛋白質', color: COLORS.proteinBars[2] }],
+        borderRadius: 4,
+        order: 2,
+      },
+      ...info.levels.map((l, i) => ({
+        type: 'line',
+        label: `${kidney ? '腎臟建議量' : l.label} ${l.grams} g`,
+        isThreshold: true,
+        data: flat(l.grams),
+        yAxisID: 'yProtein',
+        borderColor: COLORS.proteinLines[i],
+        borderDash: [6, 4],
+        borderWidth: 1.5,
+        pointRadius: 0,
+        order: 1,
+      })),
     ],
   }
 }
@@ -444,6 +490,19 @@ function buildMacroOptions() {
   })
 }
 
+function buildProteinOptions() {
+  const top = proteinInfo.value.levels[proteinInfo.value.levels.length - 1].grams
+  return baseOptions(null, {
+    yProtein: {
+      type: 'linear',
+      position: 'left',
+      beginAtZero: true,
+      suggestedMax: Math.round(top * 1.15),
+      title: { display: true, text: '蛋白質 (g)' },
+    },
+  })
+}
+
 function buildWaterOptions() {
   return baseOptions('drinks', {
     yWater: {
@@ -494,6 +553,9 @@ function render() {
   if (macroCanvas.value) {
     charts.macro = new Chart(macroCanvas.value, { type: 'bar', data: buildMacroData(), options: buildMacroOptions() })
   }
+  if (proteinCanvas.value) {
+    charts.protein = new Chart(proteinCanvas.value, { type: 'bar', data: buildProteinData(), options: buildProteinOptions() })
+  }
   if (waterCanvas.value) {
     charts.water = new Chart(waterCanvas.value, { type: 'line', data: buildWaterData(), options: buildWaterOptions() })
   }
@@ -523,7 +585,7 @@ onMounted(() => {
   document.addEventListener('touchstart', hideTooltipOnOutsideTap, { passive: true })
 })
 // Re-render when data or the user-configured targets change.
-watch([series, () => ({ ...live.targets })], render)
+watch([series, proteinInfo, () => ({ ...live.targets })], render)
 onBeforeUnmount(() => {
   document.removeEventListener('pointerdown', hideTooltipOnOutsideTap)
   document.removeEventListener('touchstart', hideTooltipOnOutsideTap, { passive: true })
@@ -599,6 +661,28 @@ onBeforeUnmount(() => {
         <span class="legend-dot" :style="{ background: COLORS.carbsLow }"></span>黃＝過低（&lt; {{ live.targets.carbsMin }} g，SGLT-2 酮酸風險）；無長條／斷線＝當天未記錄。
       </p>
       <p>飽和脂肪紫線（右軸）：淡紫虛線＝建議 ≤ {{ live.targets.satFatMin }} g、紅虛線＝上限 {{ live.targets.satFatMax }} g。點圖例可隱藏/顯示該資料。</p>
+    </details>
+  </section>
+
+  <section
+    class="scroll-mt-24 rounded-2xl bg-white p-4 shadow-sm ring-1 ring-slate-200 sm:scroll-mt-32"
+    :class="{ hidden: !series.length }"
+    data-chart="protein"
+  >
+    <h2 class="font-semibold text-slate-800">💪 蛋白質 <span class="text-xs font-normal text-slate-400">(g/日)</span></h2>
+    <p v-if="!hasMacroData" class="mt-1 text-xs text-slate-400">此期間尚無已分析的餐點，蛋白質無資料。</p>
+    <div class="mt-2 h-72"><canvas ref="proteinCanvas" role="img" aria-label="蛋白質趨勢圖" /></div>
+    <details class="mt-3 space-y-1 text-xs text-slate-500">
+      <summary class="cursor-pointer font-medium text-slate-600">ⓘ 圖例說明</summary>
+      <p v-if="proteinInfo.kidney.length">
+        {{ proteinInfo.kidney.join('、') }}，所以只顯示建議量 {{ proteinInfo.levels[0].grams }} g，超過時長條變紅。依據：{{ RULES.protein.kidneySource }}。
+      </p>
+      <p v-else>
+        長條顏色＝達到哪一級：<template v-for="(name, i) in ['低於一般', ...proteinInfo.levels.map((l) => l.label)]" :key="name"
+          ><span class="legend-dot" :style="{ background: COLORS.proteinBars[i] }"></span>{{ name }} </template
+        >。虛線＝三個標準：{{ RULES.protein.source }}。
+      </p>
+      <p>標準用目前體重 {{ proteinInfo.weight }} kg 計算。攝取量是 AI 估算，只包含有分析的餐點；無長條＝當天沒有已分析的餐點。</p>
     </details>
   </section>
 

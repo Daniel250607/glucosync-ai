@@ -43,6 +43,18 @@ export const RULES = {
     source: 'ADA 糖尿病照護標準：每日鈉 < 2300 mg',
     kidneySource: 'KDIGO 糖尿病合併腎臟病指引：每日鈉 < 2000 mg',
   },
+  protein: {
+    // Reference levels in g per kg of current body weight per day (shown side by side, not user-configurable):
+    // RDA 0.8; ACSM / ISSN for people who train 1.2 and up; about 1.6 is where extra muscle gain levels off.
+    // With kidney involvement (UAcr >= 30 or eGFR < 60) KDIGO advises 0.8, so only the first level applies.
+    levels: [
+      { id: 'general', label: '一般', gPerKg: 0.8 },
+      { id: 'training', label: '重訓', gPerKg: 1.2 },
+      { id: 'muscle', label: '增肌', gPerKg: 1.6 },
+    ],
+    source: '一般 0.8 g/kg（成人建議量）；重訓 1.2 g/kg、增肌 1.6 g/kg（運動營養建議）',
+    kidneySource: 'KDIGO 糖尿病合併腎臟病指引：每公斤約 0.8 g',
+  },
   exercise: {
     // ADA Standards of Care (physical activity): >= 150 min/week of moderate-to-vigorous aerobic activity
     // over >= 3 days with no more than 2 consecutive days off; 2-3 strength sessions/week on non-consecutive
@@ -57,7 +69,7 @@ export const RULES = {
     source: 'ADA 糖尿病照護標準：每週 ≥ 150 分鐘中等以上強度有氧，分散在至少 3 天、不連續 2 天以上不運動；每週 2–3 次肌力訓練（不排連續兩天）；費力 1 分鐘約等於中等 2 分鐘',
     postMealSource: '餐後活動（輕鬆也可以）能降低餐後血糖高峰，優先放在晚餐後',
   },
-  // Reminder-only thresholds (the app does not track these nutrients, so no target changes).
+  // Reminder-only thresholds (no target changes).
   tgLimit: 150,
   uacrLimit: 30,
   uSgMax: 1.03,
@@ -80,6 +92,44 @@ export function estimateEnergy(weightKg, heightCm, rules = RULES) {
     kcal: round10(range.ideal * perKg),
     text: `理想體重 ${range.ideal} kg × ${perKg} kcal${bmi != null ? `（目前 BMI ${bmi}）` : ''}`,
   }
+}
+
+/** Why the stricter kidney rules apply (latest UAcr / eGFR); empty = they do not. */
+export function kidneyFlags(snapshot = [], rules = RULES) {
+  const uacr = snapshot.find((r) => r.key === 'uacr')
+  const egfr = snapshot.find((r) => r.key === 'egfr')
+  const out = []
+  if (uacr && Number(uacr.latest) >= rules.uacrLimit) out.push(`UAcr ${uacr.latest}（${uacr.latestDate}）≥ ${rules.uacrLimit}`)
+  if (egfr && Number(egfr.latest) < rules.sodium.egfrLimit) out.push(`eGFR ${egfr.latest}（${egfr.latestDate}）< ${rules.sodium.egfrLimit}`)
+  return out
+}
+
+/**
+ * Daily protein reference levels in grams: { weight, levels: [{ id, label, gPerKg, grams }], kidney: [reason] }.
+ * With kidney involvement only the general level is returned, and it acts as an upper limit.
+ */
+export function computeProteinLevels({ snapshot = [], weight }, rules = RULES) {
+  const w = Number(weight) > 0 ? Number(weight) : 70
+  const kidney = kidneyFlags(snapshot, rules)
+  const levels = (kidney.length ? rules.protein.levels.slice(0, 1) : rules.protein.levels).map((l) => ({ ...l, grams: Math.round(w * l.gPerKg) }))
+  return { weight: w, levels, kidney }
+}
+
+/** computeProteinLevels for the current lab records and the live weight. */
+export function proteinLevelsFor(labs) {
+  return computeProteinLevels({ snapshot: latestLabSnapshot(labs), weight: live.targets.userWeight })
+}
+
+/** How many levels `grams` reaches (0 = below the first one). */
+export function proteinReached(grams, info) {
+  return info.levels.filter((l) => grams >= l.grams).length
+}
+
+/** Short status text for a day's protein. */
+export function proteinStatus(grams, info) {
+  if (info.kidney.length) return grams > info.levels[0].grams ? `超過腎臟建議 ${info.levels[0].grams} g` : '腎臟建議量內'
+  const n = proteinReached(grams, info)
+  return n ? `達${info.levels[n - 1].label}標準` : `低於${info.levels[0].label}標準`
 }
 
 /**
@@ -122,10 +172,7 @@ export function computeRuleTargets({ snapshot = [], weight, height }, rules = RU
 
   // Sodium: stricter once the kidneys are involved (latest UAcr or eGFR).
   const uacr = row('uacr')
-  const egfr = row('egfr')
-  const kidneyReasons = []
-  if (uacr && Number(uacr.latest) >= rules.uacrLimit) kidneyReasons.push(`UAcr ${uacr.latest}（${uacr.latestDate}）≥ ${rules.uacrLimit}`)
-  if (egfr && Number(egfr.latest) < rules.sodium.egfrLimit) kidneyReasons.push(`eGFR ${egfr.latest}（${egfr.latestDate}）< ${rules.sodium.egfrLimit}`)
+  const kidneyReasons = kidneyFlags(snapshot, rules)
   const sodiumMax = kidneyReasons.length ? rules.sodium.kidneyMax : rules.sodium.max
   const salt = (mg) => Math.round((mg / rules.sodium.mgPerGramSalt) * 10) / 10
   reasons.push({

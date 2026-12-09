@@ -43,7 +43,7 @@ import {
   ketoneCaution,
   logCredit,
 } from '../data/exercise.js'
-import { RULES } from '../data/targetRules.js'
+import { RULES, proteinLevelsFor } from '../data/targetRules.js'
 
 const props = defineProps({
   day: { type: Object, required: true },
@@ -1278,6 +1278,16 @@ const totals = computed(() => summarizeDay(props.day))
 // Daily sodium limit (RULES.sodium; applied from the lab page or set in settings). AI estimate, so a guide only.
 const sodiumMax = computed(() => Number(live.targets.sodiumMax) || 0)
 const sodiumOver = computed(() => sodiumMax.value > 0 && totals.value.sodium_mg > sodiumMax.value)
+// Protein vs. the reference levels (RULES.protein): general / training / muscle gain, by body weight.
+const proteinInfo = computed(() => proteinLevelsFor(props.labs))
+const proteinOver = computed(() => proteinInfo.value.kidney.length > 0 && totals.value.protein_g > proteinInfo.value.levels[0].grams)
+const proteinCells = computed(() =>
+  proteinInfo.value.levels.map((l) => ({
+    ...l,
+    pct: Math.min(100, (totals.value.protein_g / l.grams) * 100),
+    left: Math.max(0, Math.ceil(l.grams - totals.value.protein_g)),
+  })),
+)
 const presetGroups = computed(() => {
   const g = {}
   for (const p of live.presets) (g[p.category] ||= []).push(p)
@@ -2699,6 +2709,26 @@ function subTabClass(id) {
       <p v-if="sodiumOver" class="mt-2 rounded-lg bg-rose-50 px-3 py-2 text-xs text-rose-700">
         ⚠ 今日鈉約 {{ totals.sodium_mg }} mg，超過上限 {{ sodiumMax }} mg（AI 估算，僅供參考）。下一餐少喝湯、少沾醬，避開醃漬與加工食品。
       </p>
+      <div v-if="totals.meals_analyzed" class="mt-2 rounded-xl bg-slate-50 p-3" data-testid="protein-total">
+        <div class="flex items-baseline justify-between">
+          <p class="text-sm font-medium text-slate-700">
+            💪 蛋白質 <span :class="proteinOver ? 'text-rose-600' : 'text-indigo-700'">約 {{ totals.protein_g }} g</span>
+          </p>
+          <span class="text-xs text-slate-400">依體重 {{ proteinInfo.weight }} kg</span>
+        </div>
+        <div v-if="!proteinInfo.kidney.length" class="mt-2 grid grid-cols-3 gap-2">
+          <div v-for="c in proteinCells" :key="c.id">
+            <p class="text-xs text-slate-600">{{ c.label }} {{ c.grams }} g</p>
+            <div class="mt-1 h-1.5 overflow-hidden rounded-full bg-slate-200">
+              <div class="h-full rounded-full" :class="c.left ? 'bg-indigo-400' : 'bg-emerald-500'" :style="{ width: c.pct + '%' }" />
+            </div>
+            <p class="mt-1 text-xs" :class="c.left ? 'text-slate-500' : 'text-emerald-700'">{{ c.left ? `還差 ${c.left} g` : '✓ 達標' }}</p>
+          </div>
+        </div>
+        <p v-else class="mt-1 text-xs" :class="proteinOver ? 'text-rose-700' : 'text-slate-500'">
+          {{ proteinOver ? '⚠ 已超過' : '' }}建議量 {{ proteinInfo.levels[0].grams }} g（{{ proteinInfo.kidney.join('、') }}，不顯示重訓與增肌標準）。重訓想多吃蛋白質，請先問醫師。
+        </p>
+      </div>
       <p v-if="!day.meals?.length" class="mt-3 text-sm text-slate-400">尚未記錄餐點。</p>
       <ul class="mt-2 divide-y divide-slate-100">
         <li v-for="m in mealsSorted" :key="m.id" class="flex items-start gap-2 py-2">

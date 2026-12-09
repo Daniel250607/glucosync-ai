@@ -1323,7 +1323,7 @@ const qrCountdownLabel = computed(() => {
           </section>
           <DailyTracker :day="currentDay" :days="days" :labs="labs" @update="updateDay" @open-settings="openSettings" />
         </div>
-        <TrendChart v-show="tab === 'trend'" :days="days" />
+        <TrendChart v-show="tab === 'trend'" :days="days" :labs="labs" />
         <LabMilestones
           v-show="tab === 'labs'"
           :labs="labs"

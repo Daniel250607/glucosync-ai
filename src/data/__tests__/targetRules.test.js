@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { computeRuleTargets, estimateEnergy, ruleTargetLines } from '../targetRules.js'
+import { computeProteinLevels, computeRuleTargets, estimateEnergy, proteinReached, proteinStatus, ruleTargetLines } from '../targetRules.js'
 
 const row = (key, latest, extra = {}) => ({ key, latest, latestDate: '2026-11-01', ...extra })
 
@@ -14,6 +14,26 @@ describe('estimateEnergy', () => {
   it('uses ideal weight x 25 kcal when BMI >= 24', () => {
     // 170 cm, 80 kg -> BMI 27.7
     expect(estimateEnergy(80, 170).kcal).toBe(1590)
+  })
+})
+
+describe('protein levels', () => {
+  it('gives three levels from the body weight', () => {
+    const p = computeProteinLevels({ snapshot: [row('uacr', 10), row('egfr', 85)], weight: 70 })
+    expect(p.levels.map((l) => l.grams)).toEqual([56, 84, 112])
+    expect(p.kidney).toEqual([])
+    expect([55, 56, 84, 112].map((g) => proteinReached(g, p))).toEqual([0, 1, 2, 3])
+    expect(proteinStatus(55, p)).toBe('低於一般標準')
+    expect(proteinStatus(100, p)).toBe('達重訓標準')
+  })
+  it('keeps only 0.8 g/kg, as a limit, once UAcr >= 30 or eGFR < 60', () => {
+    for (const r of [row('uacr', 30), row('egfr', 59)]) {
+      const p = computeProteinLevels({ snapshot: [r], weight: 70 })
+      expect(p.levels.map((l) => l.grams)).toEqual([56])
+      expect(p.kidney).toHaveLength(1)
+      expect(proteinStatus(56, p)).toBe('腎臟建議量內')
+      expect(proteinStatus(60, p)).toContain('超過')
+    }
   })
 })
 
