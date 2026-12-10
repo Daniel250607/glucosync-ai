@@ -2,7 +2,7 @@
 // The API key and model ID are never hardcoded: they are read from user settings / env.
 import { DEFAULT_REPS_PER_MIN, getBaselineDate, hydrationRangeFromWeight, live, medLabel } from '../data/presets.js'
 import { followUpLabRecords, labContextBlock } from '../data/labContext.js'
-import { RULES, ruleTargetLines, ruleTargetsFor } from '../data/targetRules.js'
+import { RULES, proteinLevelsFor, ruleTargetLines, ruleTargetsFor } from '../data/targetRules.js'
 import { sickPromptContext } from '../data/sickDay.js'
 import { eatenBefore, isClockTime } from '../data/mealTime.js'
 import { waterLogs } from '../data/waterLog.js'
@@ -466,8 +466,10 @@ function normalizeMealImages(images, image) {
  * Prompt lines about today's activity vs the exercise targets (activity never loosens safety bounds).
  * `dayContext` is a summarizeDay() result, optionally with `exercise_week` (exerciseWeek()) and
  * `ketone_caution` (ketoneCaution()) added by the caller.
+ * `scope`: 'meal' (meal analysis: advice right after this meal) or 'day' (end-of-day summary: the whole day
+ * and the rolling week, advice for the next days).
  */
-export function exerciseContextLines(dayContext) {
+export function exerciseContextLines(dayContext, { scope = 'meal' } = {}) {
   const ex = dayContext?.exercise_breakdown || {}
   const today = `Exercise so far today by category: post-meal activity ${ex.post_meal_min || 0} min; moderate-or-higher aerobic ${ex.aerobic_min || 0} moderate-equivalent min (vigorous counts double${ex.unrated_min ? `; ${ex.unrated_min} min come from logs without an intensity rating and are counted as moderate` : ''}); light activity ${ex.light_min || 0} min; strength training ${ex.strength_done ? `done (${ex.strength_sets || 0} sets, ${ex.strength_min || 0} min including rest between sets)` : 'not done'}. Strength training is judged by days and sets, not by minutes: do not convert it into aerobic minutes, and do not treat a short strength log as little effort.`
   if (dayContext?.sick_day) {
@@ -488,11 +490,20 @@ export function exerciseContextLines(dayContext) {
     'Factor this activity into the glycemic / carbohydrate assessment (post-meal walking or marching blunts the glucose spike, even at a light pace), but NEVER loosen the clinical safety bounds because of exercise: daily carbohydrate stays within the user-configured carb range (never ketogenic or ultra-low carb; euDKA risk on an SGLT-2 inhibitor), and the saturated-fat limits stay unchanged.',
   )
   const remaining = Math.max(0, Math.round((Number(t.exerciseTarget) || 0) - (Number(ex.post_meal_min) || 0)))
-  lines.push(
-    remaining > 0
-      ? `Post-meal activity is ${remaining} min short of the ${t.exerciseTarget}-min daily target. In actionable_advice, briefly suggest walking or marching in place after this meal (any pace counts; a pace where the patient can talk but not sing also counts toward the weekly aerobic minutes).`
-      : 'The daily post-meal activity target is already met; you may briefly acknowledge it in actionable_advice.',
-  )
+  if (scope === 'day') {
+    lines.push(
+      remaining > 0
+        ? `Post-meal activity for the whole day was ${ex.post_meal_min || 0} min, ${remaining} min short of the ${t.exerciseTarget}-min daily target. Mention it in improvements or tomorrow_focus (walking or marching after meals, dinner first; any pace counts).`
+        : `The ${t.exerciseTarget}-min daily post-meal activity target was met; acknowledge it in highlights.`,
+      'Comment on the rolling 7-day aerobic minutes and strength-training days / sets against the weekly targets in highlights, improvements or tomorrow_focus. If strength days are below the target, a strength session may be suggested, but not on two consecutive days.',
+    )
+  } else {
+    lines.push(
+      remaining > 0
+        ? `Post-meal activity is ${remaining} min short of the ${t.exerciseTarget}-min daily target. In actionable_advice, briefly suggest walking or marching in place after this meal (any pace counts; a pace where the patient can talk but not sing also counts toward the weekly aerobic minutes).`
+        : 'The daily post-meal activity target is already met; you may briefly acknowledge it in actionable_advice.',
+    )
+  }
   if (dayContext?.ketone_caution) {
     lines.push(
       `The latest urine ketone result is positive (${dayContext.ketone_caution.value}): do not suggest vigorous exercise or exercising while fasting; suggest only light-to-moderate activity after meals, with enough fluids.`,
@@ -581,12 +592,35 @@ export function mealsForSummary(meals) {
     }
     if (a?.eating_order_feedback) out.eating_order = a.eating_order_feedback
     if (a?.macronutrients) {
+      out.kcal = a.estimated_calories_kcal
       out.carbs_g = a.macronutrients.carbs_g
+      out.protein_g = a.macronutrients.protein_g
       out.saturated_fat_g = a.macronutrients.saturated_fat_g
       out.sodium_mg = a.macronutrients.sodium_mg
     }
     return out
   })
+}
+
+/**
+ * Prompt lines on the day's protein against the reference levels shown in the app (proteinLevelsFor in
+ * targetRules.js: 0.8 / 1.2 / 1.6 g per kg of current weight; only 0.8 as an upper limit with kidney
+ * involvement). [] when no meal was analyzed (protein unknown, not zero).
+ */
+export function proteinPromptLines(totals, labs = []) {
+  if (!(Number(totals?.meals_analyzed) > 0)) return []
+  const info = proteinLevelsFor(labs)
+  const g = Number(totals.protein_g) || 0
+  const levels = info.levels.map((l) => `${l.id} ${l.gPerKg} g/kg = ${l.grams} g`).join(', ')
+  if (info.kidney.length) {
+    return [
+      `Protein today: about ${g} g (AI estimate from ${totals.meals_analyzed} analyzed meals). Kidney involvement (${info.kidney.join('; ')}): keep protein around ${levels} for ${info.weight} kg body weight and treat it as an upper limit; do not encourage more protein, even though the user does strength training.`,
+    ]
+  }
+  return [
+    `Protein today: about ${g} g (AI estimate from ${totals.meals_analyzed} analyzed meals). Reference levels for ${info.weight} kg body weight: ${levels} (general = adult minimum, training = regular strength training, muscle = building muscle). The user has started strength training.`,
+    'Say which level today reached in highlights or improvements. If it is below the training level, suggest protein foods that also fit the saturated-fat and sodium limits (e.g. fish, chicken breast, eggs, tofu, unsweetened soy milk), spread over the meals.',
+  ]
 }
 
 /**
@@ -602,6 +636,8 @@ export async function summarizeDayAI({ apiKey, totals, meals, meds, labs = [] })
     'water_logs in the day totals are the times pure water was logged; mention long gaps without drinking if relevant.',
     `Medications taken: ${JSON.stringify(meds)}`,
     ...userConfigLines(),
+    ...exerciseContextLines(totals, { scope: 'day' }),
+    ...proteinPromptLines(totals, labs),
     'If some meals were logged without nutrition analysis, say the totals are incomplete.',
     'Scale the severity of each alert to the latest lab values and trends in LAB DATA, while keeping every safety rule.',
     ...sickDayLines(totals?.sick_day),

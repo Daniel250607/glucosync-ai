@@ -17,7 +17,7 @@ import {
 import { applyCustomConfig, takesSglt2Inhibitor } from '../presets.js'
 import { latestLabSnapshot } from '../labContext.js'
 import { buildReport, complianceDefs, dayFlags, exerciseReport } from '../report.js'
-import { exerciseContextLines, summarizeDay } from '../../services/gemini.js'
+import { exerciseContextLines, mealsForSummary, proteinPromptLines, summarizeDay } from '../../services/gemini.js'
 
 afterEach(() => applyCustomConfig({}))
 
@@ -207,6 +207,30 @@ describe('report and prompts', () => {
     expect(r.weeks[0]).toMatchObject({ start: '2030-01-08', end: '2030-01-14', aerobic: 150, strengthDays: 1, met: true })
     expect(r.weeksMet).toBe(1)
     expect(r.longestRest).toBe(1) // 01-10 had only strength
+  })
+  it('the day summary gets whole-day exercise advice instead of the after-this-meal advice', () => {
+    const ctx = {
+      ...summarizeDay({ date: '2030-01-08', exercise_logs: [log({ category: 'aerobic', intensity: 'moderate', actual_min: 10, post_meal: true })] }),
+      exercise_week: { aerobic: 90, aerobicDays: 3, strengthDays: 1, strengthSets: 6, restDays: 0 },
+    }
+    const day = exerciseContextLines(ctx, { scope: 'day' }).join('\n')
+    expect(day).toContain('whole day was 10 min, 10 min short')
+    expect(day).toContain('strength-training days / sets')
+    expect(day).not.toContain('after this meal')
+    expect(exerciseContextLines(ctx).join('\n')).toContain('after this meal')
+  })
+  it('protein lines: three levels by weight, only the upper limit with kidney involvement, none without analyzed meals', () => {
+    applyCustomConfig({ targets: { userWeight: 70 } })
+    const text = proteinPromptLines({ meals_analyzed: 2, protein_g: 70 }, []).join('\n')
+    expect(text).toContain('general 0.8 g/kg = 56 g, training 1.2 g/kg = 84 g, muscle 1.6 g/kg = 112 g')
+    const kidney = proteinPromptLines({ meals_analyzed: 2, protein_g: 70 }, [{ date: '2030-01-01', uacr: 45 }]).join('\n')
+    expect(kidney).toContain('upper limit')
+    expect(kidney).not.toContain('training 1.2')
+    expect(proteinPromptLines({ meals_analyzed: 0, protein_g: 0 }, [])).toEqual([])
+  })
+  it('meals sent to the day summary carry kcal and protein', () => {
+    const [m] = mealsForSummary([{ time: '12:00', text: 'x', analysis: { estimated_calories_kcal: 500, macronutrients: { carbs_g: 50, protein_g: 30 } } }])
+    expect(m).toMatchObject({ kcal: 500, carbs_g: 50, protein_g: 30 })
   })
   it('weekly totals, the report and the prompt count strength sets', () => {
     const sq = (sets) => log({ category: 'strength', mode: 'reps', reps: 12, sets, rest_sec: 50 })
