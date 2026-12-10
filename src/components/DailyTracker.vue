@@ -11,6 +11,8 @@ import {
   medLabel,
   recordWeight,
   repsToMinutes,
+  strengthMinutes,
+  strengthRestSec,
   WEIGHT_LIMITS,
   updateCustom,
   resetCustom,
@@ -42,6 +44,8 @@ import {
   isPostMealLog,
   ketoneCaution,
   logCredit,
+  logKcal,
+  logSets,
 } from '../data/exercise.js'
 import { RULES, proteinLevelsFor } from '../data/targetRules.js'
 
@@ -390,8 +394,10 @@ const medDone = computed(() => {
 // ---------- exercise & exercise type presets ----------
 // Every log stores its category (aerobic / strength / light), the talk-test intensity (aerobic only),
 // whether it was after a meal, actual_min (= duration_min) and a reference-only kcal estimate.
-// Reps are turned into minutes with the type's pace (repsPerMin). How minutes count toward the daily
-// post-meal target and the weekly aerobic / strength targets is decided in src/data/exercise.js.
+// Reps are turned into minutes with the type's pace (repsPerMin); strength moves also add the rest after
+// each set (Settings: strengthRestSec) unless the user types the real time. How minutes count toward the
+// daily post-meal target and the weekly aerobic / strength targets is decided in src/data/exercise.js.
+// Strength training itself is shown in days and sets, never converted into aerobic minutes.
 
 function isRepsLog(log) {
   return !!(log && (log.mode === 'reps' || Number(log.reps) > 0))
@@ -407,6 +413,8 @@ const exerciseForm = reactive({
   mode: 'duration',
   reps: 50,
   sets: 3,
+  actualMin: '', // strength reps: real time including rest (optional; '' = estimate from pace + rest)
+  strengthSets: '', // strength logged by time: number of sets (optional)
   intensity: 'moderate',
   time: '', // HH:MM the exercise started; '' = now (fill in when logging afterwards)
   postMeal: null, // null = follow the automatic guess (a meal eaten within 2 hours before the start time)
@@ -435,9 +443,23 @@ function logDisplayName(log) {
 }
 const currentCategory = computed(() => currentProfile.value.category)
 const currentMet = computed(() => currentProfile.value.met || estimateMet(currentCategory.value, exerciseForm.intensity))
-const repsActualPreview = computed(() =>
+/** Working minutes of the reps form at the type's pace (rest between sets excluded). */
+const repsWorkPreview = computed(() =>
   repsToMinutes(exerciseForm.reps, exerciseForm.sets, currentProfile.value.repsPerMin),
 )
+/** Strength reps: the real time typed by the user (minutes > 0), else null. */
+const enteredStrengthMin = computed(() => {
+  if (currentCategory.value !== 'strength' || exerciseForm.mode !== 'reps') return null
+  const n = Number(exerciseForm.actualMin)
+  return exerciseForm.actualMin !== '' && Number.isFinite(n) && n > 0 ? Math.round(n * 10) / 10 : null
+})
+/** Estimated real time of the reps form: strength adds the rest after each set. */
+const repsEstimatePreview = computed(() =>
+  currentCategory.value === 'strength'
+    ? strengthMinutes(exerciseForm.reps, exerciseForm.sets, currentProfile.value.repsPerMin)
+    : repsWorkPreview.value,
+)
+const repsActualPreview = computed(() => enteredStrengthMin.value ?? repsEstimatePreview.value)
 const kcalPreview = computed(() =>
   exerciseKcal(
     currentMet.value,
@@ -445,10 +467,16 @@ const kcalPreview = computed(() =>
     exerciseForm.mode === 'reps' ? repsActualPreview.value : Number(exerciseForm.duration) || 0,
   ),
 )
+/** Number of sets the form would record for a strength move (0 = not recorded). */
+const strengthSetsPreview = computed(() => {
+  if (currentCategory.value !== 'strength') return 0
+  const n = Math.round(Number(exerciseForm.mode === 'reps' ? exerciseForm.sets : exerciseForm.strengthSets) || 0)
+  return exerciseForm.mode === 'reps' ? Math.max(1, n) : Math.max(0, n)
+})
 /** What the current form entry would count toward (shown under the inputs). */
 const creditPreview = computed(() => {
   const c = currentCategory.value
-  if (c === 'strength') return '計入每週肌力天數'
+  if (c === 'strength') return strengthSetsPreview.value ? `計入每週肌力天數，${strengthSetsPreview.value} 組` : '計入每週肌力天數'
   if (c === 'light') return '記為輕度活動（不計入每週有氧）'
   if (exerciseForm.intensity === 'light') return '輕鬆：記為輕度活動（不計入每週有氧）'
   if (exerciseForm.intensity === 'vigorous') return '費力：每分鐘算 2 分鐘有氧'
@@ -481,7 +509,7 @@ const postMealPct = computed(() => {
 const postMealHelpOpen = ref(false)
 const ketone = computed(() => ketoneCaution(props.labs))
 const exerciseKcalTotal = computed(() =>
-  (props.day.exercise_logs || []).reduce((sum, x) => sum + (Number(x?.kcal) || 0), 0),
+  (props.day.exercise_logs || []).reduce((sum, x) => sum + logKcal(x), 0),
 )
 
 function selectExerciseType(type) {
@@ -532,6 +560,9 @@ watch(
   () => exerciseForm.type,
   (type) => {
     exerciseForm.mode = profileFor(type).mode
+    // The typed real time / sets belong to the previous move.
+    exerciseForm.actualMin = ''
+    exerciseForm.strengthSets = ''
   },
 )
 
@@ -632,15 +663,40 @@ function addExerciseLog(quickMin = null) {
       exerciseManageError.value = '請輸入大於 0 的次數。'
       return
     }
-    const actual = repsToMinutes(reps, sets, profile.repsPerMin)
-    entry = { ...common, mode: 'reps', duration_min: actual, actual_min: actual, kcal: exerciseKcal(met, weight, actual), reps, sets }
+    let actual
+    let timing = {}
+    if (profile.category === 'strength') {
+      // Real time: typed by the user, else working time plus the rest after each set.
+      const typed = Number(exerciseForm.actualMin)
+      if (exerciseForm.actualMin !== '' && !(Number.isFinite(typed) && typed > 0 && typed <= 600)) {
+        exerciseManageError.value = '實際時間請填 0–600 分鐘，或留空自動估算。'
+        return
+      }
+      if (exerciseForm.actualMin !== '') {
+        actual = Math.round(typed * 10) / 10
+        timing = { time_entered: true }
+      } else {
+        const rest = strengthRestSec()
+        actual = strengthMinutes(reps, sets, profile.repsPerMin, rest)
+        timing = { rest_sec: rest }
+      }
+    } else {
+      actual = repsToMinutes(reps, sets, profile.repsPerMin)
+    }
+    entry = { ...common, mode: 'reps', duration_min: actual, actual_min: actual, kcal: exerciseKcal(met, weight, actual), reps, sets, ...timing }
   } else {
     const dMin = Number(quickMin != null ? quickMin : exerciseForm.duration)
     if (!dMin || dMin <= 0) {
       exerciseManageError.value = '請輸入大於 0 的運動分鐘數。'
       return
     }
-    entry = { ...common, mode: 'duration', duration_min: dMin, actual_min: dMin, kcal: exerciseKcal(met, weight, dMin) }
+    // Strength logged by time: the number of sets is optional (counted in the weekly sets).
+    const sets = profile.category === 'strength' ? Math.round(Number(exerciseForm.strengthSets) || 0) : 0
+    if (sets < 0 || sets > 100) {
+      exerciseManageError.value = '組數請填 0–100。'
+      return
+    }
+    entry = { ...common, mode: 'duration', duration_min: dMin, actual_min: dMin, kcal: exerciseKcal(met, weight, dMin), ...(sets > 0 ? { sets } : {}) }
   }
   commit((d) => {
     // Migrate legacy single number if logs array was previously empty
@@ -664,7 +720,9 @@ function addExerciseLog(quickMin = null) {
   exerciseForm.note = ''
   exerciseForm.time = ''
   exerciseForm.postMeal = null
-  const amount = entry.mode === 'reps' ? `${entry.reps} 下 × ${entry.sets} 組` : `${entry.actual_min} 分`
+  exerciseForm.actualMin = ''
+  exerciseForm.strengthSets = ''
+  const amount = entry.mode === 'reps' ? `${entry.reps} 下 × ${entry.sets} 組` : `${entry.actual_min} 分${entry.sets ? `（${entry.sets} 組）` : ''}`
   const entryId = entry.id
   offerUndo(`已記錄 ${logDisplayName(entry)} ${amount}`, () => {
     // Remove exactly that entry (by its unique id); no-op if it was already deleted.
@@ -1820,7 +1878,7 @@ function subTabClass(id) {
           <div class="rounded-lg bg-white p-2 ring-1 ring-slate-200">
             <p class="text-slate-500">近 7 天肌力</p>
             <p class="font-semibold" :class="weekExercise.strengthDays >= TARGETS.strengthWeekTarget ? 'text-emerald-700' : 'text-slate-800'">
-              {{ weekExercise.strengthDays }} / {{ TARGETS.strengthWeekTarget }} 天
+              {{ weekExercise.strengthDays }} / {{ TARGETS.strengthWeekTarget }} 天<template v-if="weekExercise.strengthSets"> · {{ weekExercise.strengthSets }} 組</template>
             </p>
           </div>
         </div>
@@ -1828,7 +1886,7 @@ function subTabClass(id) {
           已經 {{ weekExercise.restDays >= 7 ? '7 天以上' : `${weekExercise.restDays} 天` }}沒有中等以上的有氧（含今天），指引建議不要連續 {{ RULES.exercise.maxRestDays }} 天以上沒運動。
         </p>
         <p class="text-xs text-slate-500">
-          今日：有氧 {{ todayExercise.aerobic }} 分 · 輕度 {{ todayExercise.light }} 分 · 肌力 {{ todayExercise.strengthDone ? '✓' : '—' }}
+          今日：有氧 {{ todayExercise.aerobic }} 分 · 輕度 {{ todayExercise.light }} 分 · 肌力 {{ todayExercise.strengthDone ? `✓${todayExercise.strengthSets ? ` ${todayExercise.strengthSets} 組` : ''}` : '—' }}
           <span v-if="exerciseKcalTotal"> · 約 {{ exerciseKcalTotal }} kcal（參考）</span>
         </p>
       </div>
@@ -1865,8 +1923,8 @@ function subTabClass(id) {
               <span
                 v-if="isRepsLog(log)"
                 class="ml-1.5 rounded bg-indigo-100 px-1.5 py-0.5 text-[11px] font-semibold text-indigo-800"
-              >{{ log.reps }} 下 × {{ log.sets || 1 }} 組 · 約 {{ logCredit(log).actual }} 分</span>
-              <span v-else class="ml-1.5 font-semibold text-teal-600">{{ logCredit(log).actual }} 分鐘</span>
+              >{{ log.reps }} 下 × {{ log.sets || 1 }} 組 · {{ log.time_entered ? '' : '約 ' }}{{ logCredit(log).actual }} 分</span>
+              <span v-else class="ml-1.5 font-semibold text-teal-600">{{ logCredit(log).actual }} 分鐘<template v-if="logSets(log)"> · {{ logSets(log) }} 組</template></span>
               <span class="ml-1.5 rounded bg-slate-100 px-1.5 py-0.5 text-[10px] text-slate-600">
                 <template v-if="log.category">{{ CATEGORY_LABEL[log.category] }}<template v-if="log.intensity"> · {{ INTENSITY_LABEL[log.intensity] }}</template></template>
                 <template v-else>未分類（舊紀錄）</template>
@@ -1876,7 +1934,7 @@ function subTabClass(id) {
                 v-if="log.source === 'meal_tag'"
                 class="ml-1.5 rounded bg-indigo-50 px-1.5 py-0.5 text-[10px] text-indigo-700"
               >餐點標籤連動</span>
-              <span v-if="log.kcal" class="ml-1.5 text-[11px] text-slate-400">約 {{ log.kcal }} kcal</span>
+              <span v-if="logKcal(log)" class="ml-1.5 text-[11px] text-slate-400">約 {{ logKcal(log) }} kcal</span>
               <p v-if="log.note" class="mt-0.5 text-xs text-slate-500">{{ log.note }}</p>
             </div>
             <button class="px-2 text-slate-300 active:text-rose-500" @click="removeExerciseLog(log.id)">✕</button>
@@ -2041,6 +2099,17 @@ function subTabClass(id) {
               class="w-20 rounded-lg border border-slate-300 p-2 text-sm text-slate-800"
             />
             <span class="text-xs text-slate-500">分</span>
+            <template v-if="currentCategory === 'strength'">
+              <input
+                v-model="exerciseForm.strengthSets"
+                type="number"
+                min="0"
+                placeholder="組數"
+                class="w-16 rounded-lg border border-slate-300 p-2 text-sm text-slate-800"
+                data-testid="ex-strength-sets"
+              />
+              <span class="text-xs text-slate-500">組（選填）</span>
+            </template>
             <button
               type="button"
               class="rounded-lg bg-teal-50 px-2.5 py-2 text-xs font-medium text-teal-800 ring-1 ring-teal-200 active:bg-teal-100"
@@ -2102,9 +2171,26 @@ function subTabClass(id) {
               +100下
             </button>
           </div>
+          <!-- Strength in reps: the real time (rest included) can be typed; empty = estimate -->
+          <div v-if="exerciseForm.mode === 'reps' && currentCategory === 'strength'" class="flex flex-wrap items-center gap-1.5" data-testid="ex-actual-min">
+            <span class="text-xs text-slate-500">實際時間</span>
+            <input
+              v-model="exerciseForm.actualMin"
+              type="number"
+              min="0"
+              step="any"
+              :placeholder="`約 ${repsEstimatePreview}`"
+              class="w-20 rounded-lg border border-slate-300 p-2 text-sm text-slate-800"
+            />
+            <span class="text-xs text-slate-500">分（選填，含組間休息；不填就自動估算）</span>
+          </div>
         </div>
         <p class="text-xs font-medium text-indigo-700" data-testid="ex-credit-preview">
-          <template v-if="exerciseForm.mode === 'reps'">約 {{ repsActualPreview }} 分（每分鐘 {{ currentProfile.repsPerMin }} 下）· </template>{{ creditPreview }} · 約 {{ kcalPreview }} kcal
+          <template v-if="exerciseForm.mode === 'reps'">
+            <template v-if="enteredStrengthMin != null">實際 {{ enteredStrengthMin }} 分 · </template>
+            <template v-else-if="currentCategory === 'strength'">約 {{ repsEstimatePreview }} 分（動作 {{ repsWorkPreview }} 分，每分鐘 {{ currentProfile.repsPerMin }} 下；每組休息 {{ strengthRestSec() }} 秒）· </template>
+            <template v-else>約 {{ repsActualPreview }} 分（每分鐘 {{ currentProfile.repsPerMin }} 下）· </template>
+          </template>{{ creditPreview }} · 約 {{ kcalPreview }} kcal
         </p>
 
         <!-- Start time, post-meal flag and note: folded, with their current values shown in the summary. -->
@@ -2130,7 +2216,7 @@ function subTabClass(id) {
             <input
               v-model="exerciseForm.note"
               type="text"
-              placeholder="選填備註（如：坡度 3%、時速 5.5 km、重訓組數）"
+              placeholder="選填備註（如：坡度 3%、時速 5.5 km、啞鈴 5 kg）"
               class="w-full rounded-lg border border-slate-300 bg-white p-2 text-sm text-slate-800"
               @keyup.enter="addExerciseLog()"
             />
@@ -2150,8 +2236,8 @@ function subTabClass(id) {
       <!-- Edit mode: manage exercise type presets -->
       <div v-else class="mt-3 space-y-3 rounded-xl border border-teal-200 bg-teal-50/40 p-3">
         <p class="text-xs text-slate-500">
-          每個運動項目可設定：記錄方式（時間或次數）、每分鐘大約幾下（次數換算成分鐘用）、類別、MET（估算卡路里用，散步約 3.5；留空則依類別與強度推估），以及專業用語（AI 分析時參考，讓 AI 知道實際是哪個動作）。
-          類別：有氧（記錄時再選強度，中等以上才計入每週有氧）、肌力（計入每週肌力天數）、輕度活動（只記錄）。卡路里只是參考。按「AI」可取得建議，確認後才會儲存。數值為粗略估計，建議與醫師或教練確認。
+          每個運動項目可設定：記錄方式（時間或次數）、每分鐘大約幾下（一組裡面的動作速度，不含組間休息；肌力會再加上設定頁的「每組休息」秒數，記錄時也可以直接填實際時間）、類別、MET（估算卡路里用，散步約 3.5；留空則依類別與強度推估），以及專業用語（AI 分析時參考，讓 AI 知道實際是哪個動作）。
+          類別：有氧（記錄時再選強度，中等以上才計入每週有氧）、肌力（計入每週肌力天數與組數，不換算成有氧分鐘）、輕度活動（只記錄）。卡路里只是參考。按「AI」可取得建議，確認後才會儲存。數值為粗略估計，建議與醫師或教練確認。
         </p>
         <button
           type="button"

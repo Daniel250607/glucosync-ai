@@ -34,7 +34,7 @@ function exerciseRows(r) {
   if (!e || !e.weeks.length) return []
   return [
     { id: 'aerobic', label: '中等以上有氧', target: `≥ ${t.aerobicWeekTarget} 分/週`, value: `平均 ${fmt(e.avgAerobic)} 分/週；達標 ${e.weeksMet}/${e.weeks.length} 週` },
-    { id: 'strength', label: '肌力訓練', target: `≥ ${t.strengthWeekTarget} 天/週`, value: `平均 ${fmt(e.avgStrengthDays)} 天/週` },
+    { id: 'strength', label: '肌力訓練', target: `≥ ${t.strengthWeekTarget} 天/週`, value: `平均 ${fmt(e.avgStrengthDays)} 天/週、${fmt(e.avgStrengthSets)} 組/週` },
     { id: 'rest', label: '最長連續沒有有氧', target: `≤ ${RULES.exercise.maxRestDays} 天`, value: e.longestRest == null ? '—' : `${e.longestRest} 天` },
   ]
 }

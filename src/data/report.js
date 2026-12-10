@@ -68,6 +68,7 @@ export function exerciseReport(map, keys, t = live.targets) {
     weeksMet: weeks.filter((w) => w.met).length,
     avgAerobic: avg('aerobic'),
     avgStrengthDays: avg('strengthDays'),
+    avgStrengthSets: avg('strengthSets'),
     longestRest: first < 0 ? null : longestRestRun(map, keys.slice(first)),
     unrated: round1(weeks.reduce((a, w) => a + w.unrated, 0)),
   }

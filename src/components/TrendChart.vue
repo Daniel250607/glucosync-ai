@@ -16,7 +16,7 @@ import {
 import { INTENSITIES, EXERCISE_CATEGORIES, live } from '../data/presets.js'
 import { compliance, complianceDefs, dayFlags, windowKeys } from '../data/report.js'
 import { RULES, proteinLevelsFor, proteinReached, proteinStatus } from '../data/targetRules.js'
-import { exerciseWeek, isPostMealLog, logCredit } from '../data/exercise.js'
+import { exerciseWeek, isPostMealLog, logCredit, logSets } from '../data/exercise.js'
 
 Chart.register(
   BarController,
@@ -105,6 +105,11 @@ function waterStatus(d, t) {
 const proteinInfo = computed(() => proteinLevelsFor(props.labs))
 /** Rolling 7-day exercise totals ending at each charted day (days before the window are included). */
 const weekSeries = computed(() => series.value.map((d) => exerciseWeek(props.days, d.date)))
+/** Strength training over the shown window: days with strength logs and total sets. */
+const strengthPeriod = computed(() => {
+  const ex = series.value.filter((d) => d.has_exercise).map((d) => d.ex)
+  return { days: ex.filter((e) => e.strengthDone).length, sets: ex.reduce((a, e) => a + e.strengthSets, 0) }
+})
 
 const scorecards = computed(() => {
   const curr = series.value
@@ -149,13 +154,16 @@ function exerciseExtras(day, index) {
   const logs = rawLogs.filter((e) => e && (e.type || Number(e.duration_min) || Number(e.reps)))
   for (const e of logs) {
     const reps = Number(e.reps) || 0
-    const amount = e.mode === 'reps' || reps > 0 ? `${reps}下×${Number(e.sets) || 1}組 約${logCredit(e).actual}分` : `${logCredit(e).actual}分`
+    const sets = logSets(e)
+    const amount = e.mode === 'reps' || reps > 0
+      ? `${reps}下×${Number(e.sets) || 1}組 ${e.time_entered ? '' : '約'}${logCredit(e).actual}分`
+      : `${logCredit(e).actual}分${sets ? ` ${sets}組` : ''}`
     const kind = e.category ? `${CATEGORY_LABEL[e.category] || ''}${e.intensity ? `·${INTENSITY_LABEL[e.intensity] || ''}` : ''}` : '未分類'
     lines.push(`🏃 ${e.time ? `${e.time} ` : ''}${e.type || '運動'} ${amount}（${kind}${isPostMealLog(e) ? '·餐後' : ''}）`)
   }
   if (!logs.length && day.exercise_min > 0) lines.push(`🏃 運動 ${day.exercise_min}m（舊版 exercise_min 欄位，無明細）`)
   const w = weekSeries.value[index]
-  if (w) lines.push(`近 7 天有氧 ${fmtNum(w.aerobic)} / ${live.targets.aerobicWeekTarget} 分 · 肌力 ${w.strengthDays} 天`)
+  if (w) lines.push(`近 7 天有氧 ${fmtNum(w.aerobic)} / ${live.targets.aerobicWeekTarget} 分 · 肌力 ${w.strengthDays} / ${live.targets.strengthWeekTarget} 天、${w.strengthSets} 組`)
   return lines
 }
 
@@ -388,7 +396,11 @@ function buildExerciseData() {
       bar('有氧（中等以上）', aerobicRated, COLORS.exAerobic),
       bar('有氧（未分強度）', part('unrated'), COLORS.exUnrated),
       bar('輕度活動', part('light'), COLORS.exLight),
-      bar('肌力', part('strength'), COLORS.exStrength),
+      // Strength minutes include the rest between sets; the sets are shown in the tooltip.
+      {
+        ...bar('肌力', part('strength'), COLORS.exStrength),
+        tipStatus: s.map((d) => (d.has_exercise && d.ex.strengthSets ? `${d.ex.strengthSets} 組` : '')),
+      },
       {
         type: 'line',
         label: '近 7 天有氧累計 (分)',
@@ -709,6 +721,9 @@ onBeforeUnmount(() => {
   >
     <h2 class="font-semibold text-slate-800">🏃 運動 <span class="text-xs font-normal text-slate-400">(分鐘/日，依類別；折線為近 7 天有氧累計)</span></h2>
     <p v-if="!hasExerciseData" class="mt-1 text-xs text-slate-400">此期間尚無運動紀錄。</p>
+    <p v-else class="mt-1 text-xs text-slate-600" data-testid="trend-strength">
+      💪 肌力：此期間 {{ strengthPeriod.days }} 天、共 {{ strengthPeriod.sets }} 組（每週目標 {{ live.targets.strengthWeekTarget }} 天）
+    </p>
     <div class="mt-2 h-72 sm:h-72"><canvas ref="exerciseCanvas" role="img" aria-label="運動趨勢圖" /></div>
     <details class="mt-3 space-y-1 text-xs text-slate-500">
       <summary class="cursor-pointer font-medium text-slate-600">ⓘ 圖例說明</summary>
@@ -717,6 +732,9 @@ onBeforeUnmount(() => {
         <span class="legend-dot" :style="{ background: COLORS.exUnrated }"></span>灰＝沒有選強度的有氧（舊紀錄，以中等計算）、
         <span class="legend-dot" :style="{ background: COLORS.exLight }"></span>淺綠＝輕度活動、
         <span class="legend-dot" :style="{ background: COLORS.exStrength }"></span>紫＝肌力。
+      </p>
+      <p>
+        肌力的分鐘含組間休息（記錄時填的實際時間，或依動作速度加上每組休息 {{ live.targets.strengthRestSec }} 秒估算），點長條可看組數。肌力的效果看天數和組數，不換算成有氧分鐘。
       </p>
       <p>
         <span class="legend-dot" :style="{ background: COLORS.exWeek }"></span>橘線（右軸）＝往回 7 天的有氧累計，虛線＝每週目標 {{ live.targets.aerobicWeekTarget }} 分。點圖例可隱藏/顯示該資料。

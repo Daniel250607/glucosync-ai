@@ -7,11 +7,47 @@
 // 'vigorous', aerobic only), post_meal (boolean), actual_min. Old logs have none of these: they stored
 // walking-equivalent minutes in duration_min and are counted as "unrated" moderate aerobic minutes, so the
 // history stays continuous; the views mark them separately.
+//
+// Strength logs also keep `sets` (reps mode always; duration mode when entered) and either `rest_sec`
+// (the rest per set used to estimate actual_min) or `time_entered: true` (actual_min typed by the user).
+// Strength reps logs saved before that have neither: their actual_min was working time only, so the rest
+// after each set is added from the current setting when they are read (see logActualMin).
 import { latestLabSnapshot } from './labContext.js'
-import { INTENSITIES } from './presets.js'
+import { INTENSITIES, strengthRestSec } from './presets.js'
 
 const num = (v) => (Number.isFinite(Number(v)) && Number(v) > 0 ? Number(v) : 0)
 const round1 = (v) => Math.round(v * 10) / 10
+
+const isRepsLog = (log) => log.mode === 'reps' || num(log.reps) > 0
+
+/** Number of sets of a strength log (0 when not recorded, e.g. a timed session without sets). */
+export function logSets(log) {
+  if (!log || typeof log !== 'object' || log.category !== 'strength') return 0
+  const sets = Math.round(num(log.sets))
+  if (sets) return sets
+  return isRepsLog(log) ? 1 : 0
+}
+
+/** true for strength reps logs saved before the rest time was counted (actual_min = working time only). */
+function missingRest(log) {
+  return log.category === 'strength' && isRepsLog(log) && log.rest_sec == null && !log.time_entered
+}
+
+/** Actual minutes of a log; old strength reps logs get the rest after each set added (current setting). */
+export function logActualMin(log) {
+  if (!log || typeof log !== 'object') return 0
+  const stored = num(log.actual_min) || num(log.duration_min)
+  if (!stored || !missingRest(log)) return stored
+  return round1(stored + (logSets(log) * strengthRestSec()) / 60)
+}
+
+/** Reference kcal of a log; scaled up with logActualMin() for old strength logs. */
+export function logKcal(log) {
+  const kcal = num(log?.kcal)
+  if (!kcal || !missingRest(log)) return Math.round(kcal)
+  const stored = num(log.actual_min) || num(log.duration_min)
+  return stored ? Math.round((kcal * logActualMin(log)) / stored) : Math.round(kcal)
+}
 
 /** Aerobic minutes credited per actual minute for an intensity (light 0, moderate 1, vigorous 2). */
 export function intensityWeight(intensity) {
@@ -27,17 +63,18 @@ export function isPostMealLog(log) {
 
 /**
  * Minutes one log adds to each bucket:
- * { actual, aerobic (moderate-equivalent), light, strength, strengthDone, postMeal, unrated }.
+ * { actual, aerobic (moderate-equivalent), light, strength, strengthDone, strengthSets, postMeal, unrated }.
  * Aerobic logs without an intensity (old logs, meal-tag logs) count as moderate and also go to `unrated`.
  */
 export function logCredit(log) {
-  const out = { actual: 0, aerobic: 0, light: 0, strength: 0, strengthDone: false, postMeal: 0, unrated: 0 }
+  const out = { actual: 0, aerobic: 0, light: 0, strength: 0, strengthDone: false, strengthSets: 0, postMeal: 0, unrated: 0 }
   if (!log || typeof log !== 'object') return out
-  const actual = num(log.actual_min) || num(log.duration_min)
+  const actual = logActualMin(log)
   out.actual = actual
   if (log.category === 'strength') {
     out.strength = actual
     out.strengthDone = actual > 0
+    out.strengthSets = actual > 0 ? logSets(log) : 0
   } else if (log.category === 'light') {
     out.light = actual
   } else if (log.category === 'aerobic' && log.intensity) {
@@ -54,11 +91,11 @@ export function logCredit(log) {
 }
 
 /**
- * Exercise totals for one day: { has, total, aerobic, light, strength, strengthDone, postMeal, unrated }.
+ * Exercise totals for one day: { has, total, aerobic, light, strength, strengthDone, strengthSets, postMeal, unrated }.
  * A day with only the old single `exercise_min` number counts it as unrated aerobic minutes.
  */
 export function exerciseDay(day) {
-  const s = { has: false, total: 0, aerobic: 0, light: 0, strength: 0, strengthDone: false, postMeal: 0, unrated: 0 }
+  const s = { has: false, total: 0, aerobic: 0, light: 0, strength: 0, strengthDone: false, strengthSets: 0, postMeal: 0, unrated: 0 }
   if (!day || typeof day !== 'object' || day.deleted) return s
   const logs = Array.isArray(day.exercise_logs) ? day.exercise_logs.filter((x) => x && typeof x === 'object') : []
   if (!logs.length) {
@@ -74,6 +111,7 @@ export function exerciseDay(day) {
     s.strength += c.strength
     s.postMeal += c.postMeal
     s.unrated += c.unrated
+    s.strengthSets += c.strengthSets
     if (c.strengthDone) s.strengthDone = true
   }
   s.has = true
@@ -100,18 +138,19 @@ const dayAt = (days, key) => (days && Object.prototype.hasOwnProperty.call(days,
 
 /**
  * Rolling 7 days ending at `endKey`:
- * { aerobic, aerobicDays, strengthDays, light, unrated, restDays }.
+ * { aerobic, aerobicDays, strengthDays, strengthSets, light, unrated, restDays }.
  * restDays = consecutive days without aerobic minutes counted back from endKey (0 when endKey has some),
  * capped at 7. A day without any record counts as a day without exercise.
  */
 export function exerciseWeek(days, endKey) {
   const keys = keysEnding(endKey, 7)
-  const out = { aerobic: 0, aerobicDays: 0, strengthDays: 0, light: 0, unrated: 0, restDays: 0 }
+  const out = { aerobic: 0, aerobicDays: 0, strengthDays: 0, strengthSets: 0, light: 0, unrated: 0, restDays: 0 }
   const perDay = keys.map((k) => exerciseDay(dayAt(days, k)))
   for (const s of perDay) {
     out.aerobic += s.aerobic
     out.light += s.light
     out.unrated += s.unrated
+    out.strengthSets += s.strengthSets
     if (s.aerobic > 0) out.aerobicDays++
     if (s.strengthDone) out.strengthDays++
   }

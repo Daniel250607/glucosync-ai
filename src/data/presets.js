@@ -17,6 +17,9 @@ export const TARGETS = {
   // Weekly moderate-or-higher aerobic minutes (vigorous counts double) and strength-training days.
   aerobicWeekTarget: 150,
   strengthWeekTarget: 2,
+  // Rest after each strength set (seconds), used to estimate a strength log's real time when the user
+  // does not enter it. Not a target: it only turns sets into minutes (post-meal activity, kcal).
+  strengthRestSec: 50,
   // Saturated fat warning / strict limit (g/day) for LDL-C control.
   satFatMin: 15,
   satFatMax: 20,
@@ -129,7 +132,8 @@ export const EXERCISE_TYPES = [
 // How each exercise type is logged and estimated. Any field may be missing:
 // - mode: 'reps' | 'duration' (missing -> guessed from the name, see guessExerciseMode)
 // - category: 'aerobic' | 'strength' | 'light' (missing -> guessed from the name, see guessExerciseCategory)
-// - repsPerMin: typical pace used to turn reps x sets into minutes (missing -> DEFAULT_REPS_PER_MIN)
+// - repsPerMin: working pace inside a set, rest between sets excluded (missing -> DEFAULT_REPS_PER_MIN).
+//   Strength logs add the rest after each set (targets.strengthRestSec), see strengthMinutes().
 // - met: intensity in METs for the calorie estimate (missing -> estimateMet(category, intensity))
 // AI suggests these per type; the user confirms or edits them in the exercise type editor.
 export const EXERCISE_PROFILES = {
@@ -145,7 +149,7 @@ export const DEFAULT_REPS_PER_MIN = 20
 // - light: recorded only (still useful after meals and to break up sitting)
 export const EXERCISE_CATEGORIES = [
   { value: 'aerobic', label: '有氧', hint: '走路、踏步、騎車、開合跳：依強度計入每週有氧' },
-  { value: 'strength', label: '肌力', hint: '深蹲、抬腳跟、重訓：計入每週肌力天數' },
+  { value: 'strength', label: '肌力', hint: '深蹲、抬腳跟、重訓：計入每週肌力天數與組數' },
   { value: 'light', label: '輕度活動', hint: '伸展、家事、逛街：只記錄，不計入有氧' },
 ]
 // Intensity by the talk test. `weight` = aerobic minutes credited per actual minute
@@ -603,6 +607,23 @@ export function repsToMinutes(reps, sets = 1, repsPerMin = DEFAULT_REPS_PER_MIN)
   const total = (Number(reps) || 0) * Math.max(1, Number(sets) || 1)
   const pace = Number(repsPerMin) > 0 ? Number(repsPerMin) : DEFAULT_REPS_PER_MIN
   return Math.max(0.1, Math.round((total / pace) * 10) / 10)
+}
+
+/** Rest after each strength set (seconds) from the settings, kept within 0–300. */
+export function strengthRestSec(targets = live.targets) {
+  const n = Number(targets?.strengthRestSec)
+  return Number.isFinite(n) ? Math.min(300, Math.max(0, Math.round(n))) : TARGETS.strengthRestSec
+}
+
+/**
+ * Real time of a strength log done in reps x sets: working time at the pace plus the rest after each set
+ * (the rest after the last set is the break before the next move, so it belongs to the session too).
+ * Minutes, 1 decimal, at least 0.1.
+ */
+export function strengthMinutes(reps, sets = 1, repsPerMin = DEFAULT_REPS_PER_MIN, restSec = strengthRestSec()) {
+  const n = Math.max(1, Math.round(Number(sets) || 1))
+  const rest = Math.max(0, Number(restSec) || 0)
+  return Math.max(0.1, Math.round((repsToMinutes(reps, n, repsPerMin) + (n * rest) / 60) * 10) / 10)
 }
 
 /** Rough calorie estimate: MET x body weight (kg) x hours. Reference only, never a target. */

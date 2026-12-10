@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it } from 'vitest'
 import { eatenBefore, isClockTime, sortMealsByTime } from '../mealTime.js'
-import { applyCustomConfig, estimateMet, exerciseKcal, exerciseProfile, guessExerciseCategory, guessExerciseMode, live, repsToMinutes } from '../presets.js'
+import { applyCustomConfig, estimateMet, exerciseKcal, exerciseProfile, guessExerciseCategory, guessExerciseMode, live, repsToMinutes, strengthMinutes, strengthRestSec } from '../presets.js'
 import { normalizeExerciseIdentity, normalizeExerciseProfile, summarizeDay } from '../../services/gemini.js'
 
 afterEach(() => applyCustomConfig({}))
@@ -98,6 +98,17 @@ describe('exercise profiles', () => {
     expect(repsToMinutes(50, 2, 20)).toBe(5)
     expect(repsToMinutes(50, 1, 30)).toBe(1.7)
     expect(repsToMinutes(0, 1, 20)).toBe(0.1)
+  })
+  it('strength time adds the rest after each set (setting, kept within 0-300 s)', () => {
+    expect(live.targets.strengthRestSec).toBe(50)
+    expect(strengthMinutes(12, 3, 20)).toBe(4.3) // 1.8 working + 3 x 50 s
+    expect(strengthMinutes(12, 3, 20, 0)).toBe(1.8)
+    expect(strengthMinutes(12, 3, 20, 60)).toBe(4.8)
+    applyCustomConfig({ targets: { strengthRestSec: 40 } })
+    expect(strengthRestSec()).toBe(40)
+    expect(strengthMinutes(12, 3, 20)).toBe(3.8)
+    expect(strengthRestSec({ strengthRestSec: 999 })).toBe(300)
+    expect(strengthRestSec({ strengthRestSec: 'x' })).toBe(50)
   })
   it('kcal = MET x kg x hours', () => {
     expect(exerciseKcal(3.5, 70, 60)).toBe(245)

@@ -533,6 +533,7 @@ const TARGET_FIELDS = [
   { label: '餐後活動 一天合計 (分)', key: 'exerciseTarget' },
   { label: '有氧 中等以上 (分/週)', key: 'aerobicWeekTarget' },
   { label: '肌力訓練 (天/週)', key: 'strengthWeekTarget' },
+  { label: '肌力 每組休息 (秒)', key: 'strengthRestSec' },
 ]
 
 watch(
@@ -1617,7 +1618,7 @@ const qrCountdownLabel = computed(() => {
             </select>
           </label>
         </div>
-        <p class="mt-1 text-xs text-slate-400">預設：碳水 130-180g、飽和脂肪 15-20g、飲水依體重（70 kg → 2100-2660cc，下限不低於 2000cc）、餐後活動每天 20 分、中等以上有氧每週 150 分、肌力訓練每週 2 天。碳水與飽和脂肪可在「檢驗」頁依檢驗規則一鍵套用。</p>
+        <p class="mt-1 text-xs text-slate-400">預設：碳水 130-180g、飽和脂肪 15-20g、鈉 2300 mg、飲水依體重（70 kg → 2100-2660cc，下限不低於 2000cc）、餐後活動每天 20 分、中等以上有氧每週 150 分、肌力訓練每週 2 天。碳水、飽和脂肪與鈉可在「檢驗」頁依檢驗規則一鍵套用。肌力每組休息（預設 50 秒）只用來估算肌力的實際時間，記錄時有填實際時間就以填的為準。</p>
         <p class="mt-1 text-xs text-slate-500" data-testid="settings-weight-range">
           <template v-if="draftWeightRange">
             依身高 {{ draft.targets.userHeight }} cm：標準體重範圍 {{ draftWeightRange.min }}–{{ draftWeightRange.max }} kg（BMI 18.5–24），理想體重 {{ draftWeightRange.ideal }} kg。

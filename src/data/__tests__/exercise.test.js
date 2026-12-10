@@ -7,7 +7,10 @@ import {
   isPostMealLog,
   keysEnding,
   ketoneCaution,
+  logActualMin,
   logCredit,
+  logKcal,
+  logSets,
   longestRestRun,
   shiftDateKey,
 } from '../exercise.js'
@@ -44,6 +47,34 @@ describe('logCredit', () => {
   it('strength and light categories never count as aerobic', () => {
     expect(logCredit(log({ category: 'strength', intensity: 'vigorous' }))).toMatchObject({ aerobic: 0, strength: 10, strengthDone: true })
     expect(logCredit(log({ category: 'light' }))).toMatchObject({ aerobic: 0, light: 10 })
+  })
+  it('strength logs carry their sets (reps mode at least 1, timed sessions only when entered)', () => {
+    expect(logCredit(log({ category: 'strength', mode: 'reps', reps: 12, sets: 3, rest_sec: 50 })).strengthSets).toBe(3)
+    expect(logCredit(log({ category: 'strength', mode: 'reps', reps: 12, rest_sec: 50 })).strengthSets).toBe(1)
+    expect(logCredit(log({ category: 'strength', mode: 'duration', sets: 4 })).strengthSets).toBe(4)
+    expect(logCredit(log({ category: 'strength', mode: 'duration' })).strengthSets).toBe(0)
+    expect(logSets(log({ category: 'aerobic', mode: 'reps', reps: 30, sets: 2 }))).toBe(0)
+  })
+  it('old strength reps logs get the rest after each set added from the current setting', () => {
+    // Saved before rest was counted: 12 x 3 at 20/min = 1.8 working minutes only.
+    const old = { type: '深蹲', category: 'strength', mode: 'reps', reps: 12, sets: 3, actual_min: 1.8, duration_min: 1.8, kcal: 10, post_meal: true }
+    expect(logActualMin(old)).toBe(4.3) // + 3 x 50 s
+    expect(logCredit(old)).toMatchObject({ actual: 4.3, strength: 4.3, postMeal: 4.3, strengthSets: 3 })
+    expect(logKcal(old)).toBe(24)
+    applyCustomConfig({ targets: { strengthRestSec: 60 } })
+    expect(logActualMin(old)).toBe(4.8)
+    applyCustomConfig({ targets: { strengthRestSec: 999 } })
+    expect(logActualMin(old)).toBe(16.8) // clamped to 300 s
+  })
+  it('new strength logs keep their saved time (estimated with rest_sec, or typed)', () => {
+    const est = { category: 'strength', mode: 'reps', reps: 12, sets: 3, actual_min: 4.3, kcal: 24, rest_sec: 50 }
+    const typed = { category: 'strength', mode: 'reps', reps: 12, sets: 3, actual_min: 10, kcal: 58, time_entered: true }
+    applyCustomConfig({ targets: { strengthRestSec: 90 } })
+    expect(logActualMin(est)).toBe(4.3)
+    expect(logActualMin(typed)).toBe(10)
+    expect(logKcal(typed)).toBe(58)
+    // Aerobic reps logs never get rest added.
+    expect(logActualMin({ category: 'aerobic', intensity: 'moderate', mode: 'reps', reps: 50, sets: 2, actual_min: 3 })).toBe(3)
   })
   it('old logs keep their walking-equivalent minutes as unrated aerobic', () => {
     const c = logCredit({ type: '深蹲', duration_min: 15, actual_min: 10, factor: 1.5 })
@@ -176,6 +207,18 @@ describe('report and prompts', () => {
     expect(r.weeks[0]).toMatchObject({ start: '2030-01-08', end: '2030-01-14', aerobic: 150, strengthDays: 1, met: true })
     expect(r.weeksMet).toBe(1)
     expect(r.longestRest).toBe(1) // 01-10 had only strength
+  })
+  it('weekly totals, the report and the prompt count strength sets', () => {
+    const sq = (sets) => log({ category: 'strength', mode: 'reps', reps: 12, sets, rest_sec: 50 })
+    const map = { '2030-01-09': day([sq(3), sq(2)]), '2030-01-12': day([sq(3)]) }
+    expect(exerciseWeek(map, '2030-01-14')).toMatchObject({ strengthDays: 2, strengthSets: 8 })
+    const r = exerciseReport(map, keysEnding('2030-01-14', 7), { aerobicWeekTarget: 150 })
+    expect(r).toMatchObject({ avgStrengthDays: 2, avgStrengthSets: 8 })
+    const s = summarizeDay({ date: '2030-01-09', ...map['2030-01-09'] })
+    expect(s.exercise_breakdown).toMatchObject({ strength_done: true, strength_sets: 5 })
+    const text = exerciseContextLines({ ...s, exercise_week: exerciseWeek(map, '2030-01-14') }).join('\n')
+    expect(text).toContain('done (5 sets')
+    expect(text).toContain('(8 sets in total)')
   })
   it('the prompt lines carry the weekly totals and the ketone caution', () => {
     const ctx = {
