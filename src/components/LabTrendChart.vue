@@ -280,7 +280,7 @@ const latestWeight = computed(() => weightSeries.value[weightSeries.value.length
       </h3>
       <div v-if="weightSeries.length" class="mt-1 h-56"><canvas :ref="(el) => setCanvas('weight', el)" role="img" aria-label="體重趨勢圖" /></div>
       <p v-else class="mt-2 rounded-xl bg-slate-50 p-3 text-center text-sm text-slate-500" data-testid="weight-trend-empty">
-        尚無體重紀錄。在「今日記錄」的 ⚖️ 體重欄位，或下方追蹤檢驗表單填寫體重後，這裡就會顯示趨勢（不用每天記）。
+        尚無體重紀錄。到「🧾 紀錄」分頁填寫體重後，這裡就會顯示趨勢（不用每天記）。
       </p>
       <p v-if="!weightRange" class="mt-1 text-xs text-slate-400">到「設定 → 個人目標」填寫身高，圖上會標出標準體重範圍。</p>
     </div>

@@ -1,8 +1,7 @@
 <script setup>
-import { computed, nextTick, onBeforeUnmount, onMounted, provide, reactive, ref, watch } from 'vue'
-import DailyTracker from './components/DailyTracker.vue'
-import TrendChart from './components/TrendChart.vue'
+import { computed, defineAsyncComponent, nextTick, onBeforeUnmount, onMounted, provide, reactive, ref, watch } from 'vue'
 import LabMilestones from './components/LabMilestones.vue'
+import { DAILY_TRACKING } from './data/features.js'
 import { daysSinceBackup, isBackupDue, loadBackupMeta, saveBackupMeta, SNOOZE_MS } from './data/backupReminder.js'
 import {
   PENDING_QR_PAIR_KEY,
@@ -80,12 +79,20 @@ import {
 } from './services/gemini.js'
 import { isModelListStale, loadModelListCache, modelChoices, refreshModelList } from './services/modelList.js'
 
+// Loaded only when daily tracking is switched on (src/data/features.js).
+const DailyTracker = defineAsyncComponent(() => import('./components/DailyTracker.vue'))
+const TrendChart = defineAsyncComponent(() => import('./components/TrendChart.vue'))
+
 const tabs = [
-  { id: 'daily', label: '今日記錄', icon: '📝' },
-  { id: 'trend', label: '趨勢', icon: '📈' },
+  ...(DAILY_TRACKING
+    ? [
+        { id: 'daily', label: '今日記錄', icon: '📝' },
+        { id: 'trend', label: '趨勢', icon: '📈' },
+      ]
+    : []),
   { id: 'labs', label: '檢驗', icon: '🧪' },
 ]
-const tab = ref('daily')
+const tab = ref(tabs[0].id)
 
 const WEEKDAYS = ['日', '一', '二', '三', '四', '五', '六']
 const days = ref({})
@@ -533,7 +540,8 @@ const TARGET_FIELDS = [
   { label: '餐後活動 一天合計 (分)', key: 'exerciseTarget' },
   { label: '有氧 中等以上 (分/週)', key: 'aerobicWeekTarget' },
   { label: '肌力訓練 (天/週)', key: 'strengthWeekTarget' },
-  { label: '肌力 每組休息 (秒)', key: 'strengthRestSec' },
+  // Only used to estimate the time of logged strength sets.
+  ...(DAILY_TRACKING ? [{ label: '肌力 每組休息 (秒)', key: 'strengthRestSec' }] : []),
 ]
 
 watch(
@@ -1165,7 +1173,7 @@ const qrCountdownLabel = computed(() => {
       </div>
     </div>
 
-    <div v-if="isAuthorized" class="min-h-screen pb-24 md:pb-8">
+    <div v-if="isAuthorized" class="min-h-screen md:pb-8" :class="tabs.length > 1 ? 'pb-24' : 'pb-8'">
     <header class="sticky top-0 z-20 bg-teal-700 text-white shadow">
       <div class="mx-auto flex max-w-4xl items-center gap-2 px-4 py-3">
         <div class="min-w-0 flex-1">
@@ -1239,8 +1247,8 @@ const qrCountdownLabel = computed(() => {
           </button>
         </div>
       </div>
-      <!-- Desktop tabs -->
-      <nav class="mx-auto hidden max-w-4xl gap-1 px-4 md:flex">
+      <!-- Desktop tabs (no tab bar when there is only one page) -->
+      <nav v-if="tabs.length > 1" class="mx-auto hidden max-w-4xl gap-1 px-4 md:flex">
         <button
           v-for="t in tabs"
           :key="t.id"
@@ -1269,7 +1277,7 @@ const qrCountdownLabel = computed(() => {
           <button type="button" class="min-h-11 rounded-xl bg-amber-600 px-4 py-2 font-semibold text-white active:bg-amber-700" data-testid="backup-now" @click="backupFromBanner">⬇️ 立即備份</button>
           <button type="button" class="min-h-11 rounded-xl bg-white px-3 py-2 text-amber-800 ring-1 ring-amber-300" data-testid="backup-snooze" @click="snoozeBackupReminder">明天再提醒</button>
         </div>
-        <div v-show="tab === 'daily'" class="space-y-4">
+        <div v-if="DAILY_TRACKING" v-show="tab === 'daily'" class="space-y-4">
           <section class="rounded-2xl bg-white p-3 shadow-sm ring-1 ring-slate-200">
             <div class="flex items-center gap-2">
               <button
@@ -1324,7 +1332,7 @@ const qrCountdownLabel = computed(() => {
           </section>
           <DailyTracker :day="currentDay" :days="days" :labs="labs" @update="updateDay" @open-settings="openSettings" />
         </div>
-        <TrendChart v-show="tab === 'trend'" :days="days" :labs="labs" />
+        <TrendChart v-if="DAILY_TRACKING" v-show="tab === 'trend'" :days="days" :labs="labs" />
         <LabMilestones
           v-show="tab === 'labs'"
           :labs="labs"
@@ -1339,6 +1347,7 @@ const qrCountdownLabel = computed(() => {
 
     <!-- Mobile bottom tabs (one-handed) -->
     <nav
+      v-if="tabs.length > 1"
       class="fixed inset-x-0 bottom-0 z-20 grid grid-cols-3 border-t border-slate-200 bg-white pb-[env(safe-area-inset-bottom)] md:hidden"
     >
       <button
@@ -1393,7 +1402,7 @@ const qrCountdownLabel = computed(() => {
                 @click="settings.aiProvider = p.id"
               >{{ p.label }}</button>
             </div>
-            <p class="mt-1 text-xs text-slate-400">兩邊的金鑰可以都存著，隨時切換；餐點、總結、檢驗評估等所有 AI 功能都會改用選到的服務。</p>
+            <p class="mt-1 text-xs text-slate-400">兩邊的金鑰可以都存著，隨時切換；所有 AI 功能都會改用選到的服務。</p>
 
             <template v-if="settings.aiProvider === 'grok'">
               <label class="mt-4 block text-sm font-medium text-slate-700">
@@ -1436,7 +1445,7 @@ const qrCountdownLabel = computed(() => {
             </label>
 
             <p class="mt-4 text-sm font-medium text-slate-700">🧠 AI 思考程度</p>
-            <p class="text-xs text-slate-400">越高越仔細但越慢；日常餐點紀錄用低檔即可。</p>
+            <p class="text-xs text-slate-400">越高越仔細但越慢；一般用低檔即可。</p>
             <div class="mt-2 flex flex-wrap gap-2">
               <button
                 v-for="opt in THINKING_LEVEL_OPTIONS"
@@ -1480,7 +1489,7 @@ const qrCountdownLabel = computed(() => {
               <p v-if="!aiProviderKey" class="mt-1 text-xs text-slate-400">填入 API Key 後才能查詢。</p>
               <p v-if="modelListState.error" class="mt-1 text-xs text-amber-700">{{ modelListState.error }}（目前顯示先前或內建的清單）</p>
               <p class="mt-1 text-xs text-slate-400">
-                選「預設」時，App 更新預設模型會自動跟著換，一般不用改。換成其他模型後，先分析一餐（含照片）確認正常；清單不會標示品質或價格，有些模型可能不支援照片或固定格式的回覆。<template v-if="settings.aiProvider === 'grok'">reasoning 模型較仔細但較慢。</template>
+                選「預設」時，App 更新預設模型會自動跟著換，一般不用改。換成其他模型後，先執行一次「AI 飲食階段評估」確認正常；清單不會標示品質或價格，有些模型可能不支援照片或固定格式的回覆。<template v-if="settings.aiProvider === 'grok'">reasoning 模型較仔細但較慢。</template>
               </p>
               <label class="mt-2 block text-xs text-slate-500">
                 清單裡沒有的模型，可以直接輸入名稱：
@@ -1590,7 +1599,7 @@ const qrCountdownLabel = computed(() => {
 
         <div v-show="settingsTab === 'targets'">
         <p class="mt-4 text-xs text-slate-500">
-          回診後可直接在此調整每日目標與用藥，儲存後「今日記錄」與「趨勢」圖會立即套用。
+          回診後可直接在此調整每日目標與用藥，儲存後立即套用。
         </p>
 
         <div class="mt-3 grid grid-cols-2 gap-3">
@@ -1618,13 +1627,13 @@ const qrCountdownLabel = computed(() => {
             </select>
           </label>
         </div>
-        <p class="mt-1 text-xs text-slate-400">預設：碳水 130-180g、飽和脂肪 15-20g、鈉 2300 mg、飲水依體重（70 kg → 2100-2660cc，下限不低於 2000cc）、餐後活動每天 20 分、中等以上有氧每週 150 分、肌力訓練每週 2 天。碳水、飽和脂肪與鈉可在「檢驗」頁依檢驗規則一鍵套用。肌力每組休息（預設 50 秒）只用來估算肌力的實際時間，記錄時有填實際時間就以填的為準。</p>
+        <p class="mt-1 text-xs text-slate-400">預設：碳水 130-180g、飽和脂肪 15-20g、鈉 2300 mg、飲水依體重（70 kg → 2100-2660cc，下限不低於 2000cc）、餐後活動每天 20 分、中等以上有氧每週 150 分、肌力訓練每週 2 天。碳水、飽和脂肪與鈉可在「檢驗」頁依檢驗規則一鍵套用。<template v-if="DAILY_TRACKING">肌力每組休息（預設 50 秒）只用來估算肌力的實際時間，記錄時有填實際時間就以填的為準。</template></p>
         <p class="mt-1 text-xs text-slate-500" data-testid="settings-weight-range">
           <template v-if="draftWeightRange">
             依身高 {{ draft.targets.userHeight }} cm：標準體重範圍 {{ draftWeightRange.min }}–{{ draftWeightRange.max }} kg（BMI 18.5–24），理想體重 {{ draftWeightRange.ideal }} kg。
           </template>
           <template v-else>填寫身高後，檢驗頁的體重趨勢圖會標出標準體重範圍。</template>
-          在這裡修改體重會記成今天的體重；其他日期請在「今日記錄」切換日期後填寫。
+          在這裡修改體重會記成今天的體重；其他日期的體重請到檢驗頁的「🧾 紀錄」填寫。
         </p>
         <div v-if="targetWarnings.length" class="mt-2 rounded-lg bg-amber-50 p-2.5 text-xs text-amber-800 ring-1 ring-amber-200" role="alert">
           <p class="font-semibold">⚠️ 超出一般安全範圍（仍可儲存，請依醫師建議）</p>

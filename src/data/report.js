@@ -230,7 +230,7 @@ export function buildReport({ days, labs, rangeDays = 30, now = new Date() }) {
     // Without a follow-up the status describes the baseline value; label it so it is not read as current.
     status: r.source === 'follow-up' || labStatusZh(r.status).startsWith('—') ? labStatusZh(r.status) : `${labStatusZh(r.status)}（基準）`,
     trend: labTrendZh(r.trend),
-    delta: r.kind === 'numeric' && r.source === 'follow-up' ? r.delta : null,
+    delta: r.kind === 'numeric' && r.source === 'follow-up' && r.baseline != null ? r.delta : null,
   }))
 
   return {

@@ -1,11 +1,13 @@
 <script setup>
-// 回診報告: print-friendly report over the last 14/30/90 days.
+// 回診報告: print-friendly report. Labs only by default; with daily tracking on (features.js) it also covers
+// the last 14/30/90 days of intake, exercise, sick days and medication.
 // - Rendered with Vue text interpolation only (no v-html), so every user-entered string is escaped.
 // - "列印 / 存成 PDF" uses window.print(); print CSS (style.css) hides the app and prints only this view.
 // - "下載 PNG" draws the same report model onto a <canvas> with fillText (no external services / libraries).
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import { getBaselineDate } from '../data/presets.js'
 import { REPORT_RANGES, buildReport } from '../data/report.js'
+import { DAILY_TRACKING } from '../data/features.js'
 import { RULES } from '../data/targetRules.js'
 
 const props = defineProps({
@@ -51,6 +53,9 @@ const generatedText = computed(() => {
   return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}`
 })
 
+/** Date of the newest value shown in the lab table ('' without follow-up labs). */
+const latestLabDate = computed(() => report.value.labRows.reduce((a, l) => (l.latestDate && l.latestDate > a ? l.latestDate : a), ''))
+
 function printReport() {
   window.print()
 }
@@ -72,16 +77,20 @@ onBeforeUnmount(() => {
 function pngRows(r) {
   const rows = []
   rows.push({ kind: 'title', text: 'GlucoSync 回診報告' })
-  rows.push({ kind: 'sub', text: `${safeName.value ? `${safeName.value} · ` : ''}期間 ${r.start} ～ ${r.end}（${r.rangeDays} 天，有紀錄 ${r.recordDays} 天）· 產生 ${generatedText.value}` })
-  rows.push({ kind: 'h', text: '目標達成率（只計有紀錄的天數）' })
-  for (const c of r.compliance) rows.push({ kind: 'cols', cells: [c.label, c.hint, pctText(c)] })
-  rows.push({ kind: 'h', text: '每日平均（只計有紀錄的天數）' })
-  for (const a of r.averages) rows.push({ kind: 'cols', cells: [a.label, a.value == null ? '—' : fmt(a.value, a.unit), `${a.days} 天`] })
-  rows.push({ kind: 'h', text: '運動（每 7 天；費力 1 分鐘算 2 分鐘）' })
-  const ex = exerciseRows(r)
-  if (!ex.length) rows.push({ kind: 'text', text: '此期間沒有完整 7 天的紀錄。' })
-  for (const e of ex) rows.push({ kind: 'cols', cells: [e.label, e.target, e.value] })
-  if (exerciseNote(r)) rows.push({ kind: 'text', text: exerciseNote(r) })
+  if (!DAILY_TRACKING) {
+    rows.push({ kind: 'sub', text: `${safeName.value ? `${safeName.value} · ` : ''}最新檢驗 ${latestLabDate.value || '尚無追蹤'} · 產生 ${generatedText.value}` })
+  } else {
+    rows.push({ kind: 'sub', text: `${safeName.value ? `${safeName.value} · ` : ''}期間 ${r.start} ～ ${r.end}（${r.rangeDays} 天，有紀錄 ${r.recordDays} 天）· 產生 ${generatedText.value}` })
+    rows.push({ kind: 'h', text: '目標達成率（只計有紀錄的天數）' })
+    for (const c of r.compliance) rows.push({ kind: 'cols', cells: [c.label, c.hint, pctText(c)] })
+    rows.push({ kind: 'h', text: '每日平均（只計有紀錄的天數）' })
+    for (const a of r.averages) rows.push({ kind: 'cols', cells: [a.label, a.value == null ? '—' : fmt(a.value, a.unit), `${a.days} 天`] })
+    rows.push({ kind: 'h', text: '運動（每 7 天；費力 1 分鐘算 2 分鐘）' })
+    const ex = exerciseRows(r)
+    if (!ex.length) rows.push({ kind: 'text', text: '此期間沒有完整 7 天的紀錄。' })
+    for (const e of ex) rows.push({ kind: 'cols', cells: [e.label, e.target, e.value] })
+    if (exerciseNote(r)) rows.push({ kind: 'text', text: exerciseNote(r) })
+  }
   rows.push({ kind: 'h', text: `檢驗：基準（${getBaselineDate() || '未設定'}）vs 最新` })
   rows.push({ kind: 'cols', head: true, cells: ['項目', '基準', '最新（日期）', '目標 / 狀態'] })
   for (const l of r.labRows) {
@@ -90,16 +99,18 @@ function pngRows(r) {
       cells: [l.label + (l.zh ? ` ${l.zh}` : '') + (l.unit ? ` (${l.unit})` : ''), l.baseline == null ? '—' : String(l.baseline), l.latest == null ? '尚無追蹤' : `${l.latest}（${l.latestDate}）${l.delta != null ? ` ${deltaText(l.delta)}` : ''}`, l.target === '—' && l.status === '—' ? '—' : `${l.target} · ${l.status}`],
     })
   }
-  rows.push({ kind: 'h', text: '身體不適紀錄' })
-  if (!r.sickEntries.length) rows.push({ kind: 'text', text: '此期間無身體不適紀錄。' })
-  for (const s of r.sickEntries) rows.push({ kind: 'text', text: `${s.date}${s.time ? ` ${s.time}` : ''}：${s.symptoms}${s.note ? `（${s.note}）` : ''}` })
-  rows.push({ kind: 'h', text: '用藥紀錄（有勾選用藥的天數）' })
-  if (!r.meds.trackedDays) rows.push({ kind: 'text', text: '此期間沒有用藥勾選紀錄。' })
-  else {
-    rows.push({ kind: 'text', text: `整體 ${r.meds.pct}%（${r.meds.taken}/${r.meds.expected} 劑次，${r.meds.trackedDays} 天）` })
-    for (const m of r.meds.rows) rows.push({ kind: 'cols', cells: [m.label, m.slots, m.pct == null ? '—' : `${m.pct}%（${m.taken}/${m.expected}）`] })
+  if (DAILY_TRACKING) {
+    rows.push({ kind: 'h', text: '身體不適紀錄' })
+    if (!r.sickEntries.length) rows.push({ kind: 'text', text: '此期間無身體不適紀錄。' })
+    for (const s of r.sickEntries) rows.push({ kind: 'text', text: `${s.date}${s.time ? ` ${s.time}` : ''}：${s.symptoms}${s.note ? `（${s.note}）` : ''}` })
+    rows.push({ kind: 'h', text: '用藥紀錄（有勾選用藥的天數）' })
+    if (!r.meds.trackedDays) rows.push({ kind: 'text', text: '此期間沒有用藥勾選紀錄。' })
+    else {
+      rows.push({ kind: 'text', text: `整體 ${r.meds.pct}%（${r.meds.taken}/${r.meds.expected} 劑次，${r.meds.trackedDays} 天）` })
+      for (const m of r.meds.rows) rows.push({ kind: 'cols', cells: [m.label, m.slots, m.pct == null ? '—' : `${m.pct}%（${m.taken}/${m.expected}）`] })
+    }
   }
-  rows.push({ kind: 'note', text: '本報告由使用者自行記錄資料彙整，營養數值為 AI 估算，僅供回診討論參考，不能取代醫師診斷。' })
+  rows.push({ kind: 'note', text: `本報告由使用者自行記錄資料彙整，${DAILY_TRACKING ? '營養數值為 AI 估算，' : ''}僅供回診討論參考，不能取代醫師診斷。` })
   return rows
 }
 
@@ -182,7 +193,7 @@ function downloadPng() {
       const url = URL.createObjectURL(blob)
       const a = document.createElement('a')
       a.href = url
-      a.download = `glucosync-report-${report.value.end}-${report.value.rangeDays}d.png`
+      a.download = `glucosync-report-${report.value.end}${DAILY_TRACKING ? `-${report.value.rangeDays}d` : ''}.png`
       document.body.appendChild(a)
       a.click()
       a.remove()
@@ -200,7 +211,7 @@ defineExpose({ pngRows: () => pngRows(report.value) })
   <Teleport to="body">
     <div class="gs-report-print fixed inset-0 z-[60] overflow-y-auto bg-slate-100" role="dialog" aria-modal="true" aria-label="回診報告" data-testid="clinic-report">
       <div class="no-print sticky top-0 z-10 flex flex-wrap items-center gap-2 border-b border-slate-200 bg-white/95 px-3 py-2 backdrop-blur">
-        <div class="flex gap-1" role="group" aria-label="報告期間">
+        <div v-if="DAILY_TRACKING" class="flex gap-1" role="group" aria-label="報告期間">
           <button
             v-for="r in REPORT_RANGES"
             :key="r"
@@ -224,13 +235,17 @@ defineExpose({ pngRows: () => pngRows(report.value) })
       <article class="report-sheet mx-auto my-4 max-w-3xl bg-white p-5 text-slate-800 shadow-sm sm:p-8" data-testid="report-sheet">
         <header class="border-b border-slate-300 pb-3">
           <h1 class="text-xl font-bold text-teal-800">GlucoSync 回診報告</h1>
-          <p class="mt-1 text-sm text-slate-600">
+          <p v-if="!DAILY_TRACKING" class="mt-1 text-sm text-slate-600">
+            <span v-if="safeName">{{ safeName }} · </span>最新檢驗 <b>{{ latestLabDate || '尚無追蹤' }}</b>
+          </p>
+          <p v-else class="mt-1 text-sm text-slate-600">
             <span v-if="safeName">{{ safeName }} · </span>期間 <b data-testid="report-period">{{ report.start }} ～ {{ report.end }}</b>（{{ report.rangeDays }} 天，有紀錄
             <b data-testid="report-record-days">{{ report.recordDays }}</b> 天）
           </p>
           <p class="text-xs text-slate-400">產生時間 {{ generatedText }}（裝置時區）</p>
         </header>
 
+        <template v-if="DAILY_TRACKING">
         <section class="report-block mt-4">
           <h2 class="report-h">🎯 目標達成率 <span class="text-xs font-normal text-slate-500">（只計有記錄該項目的天數）</span></h2>
           <table class="report-table" data-testid="report-compliance">
@@ -275,6 +290,8 @@ defineExpose({ pngRows: () => pngRows(report.value) })
           <p v-if="exerciseNote(report)" class="mt-1 text-xs text-slate-500">{{ exerciseNote(report) }}</p>
         </section>
 
+        </template>
+
         <section class="report-block mt-4">
           <h2 class="report-h">🧪 檢驗：基準 vs 最新</h2>
           <table class="report-table" data-testid="report-labs">
@@ -295,6 +312,7 @@ defineExpose({ pngRows: () => pngRows(report.value) })
           </table>
         </section>
 
+        <template v-if="DAILY_TRACKING">
         <section class="report-block mt-4" data-testid="report-sick">
           <h2 class="report-h">🤒 身體不適紀錄</h2>
           <p v-if="!report.sickEntries.length" class="text-sm text-slate-500">此期間無身體不適紀錄。</p>
@@ -326,8 +344,10 @@ defineExpose({ pngRows: () => pngRows(report.value) })
           </template>
         </section>
 
+        </template>
+
         <footer class="mt-6 border-t border-slate-200 pt-2 text-xs text-slate-500">
-          本報告由使用者自行記錄的資料彙整；營養數值為 AI 估算，僅供回診討論參考，不能取代醫師診斷。目標值為 App 目前設定：碳水 {{ report.targets.carbsMin }}–{{ report.targets.carbsMax }} g、飽和脂肪 ≤ {{ report.targets.satFatMax }} g、飲水 ≥ {{ report.targets.hydrationMin }} cc、餐後活動 ≥ {{ report.targets.exerciseTarget }} 分/日、中等以上有氧 ≥ {{ report.targets.aerobicWeekTarget }} 分/週、肌力訓練 ≥ {{ report.targets.strengthWeekTarget }} 天/週。運動強度為使用者以講話測試自評。
+          本報告由使用者自行記錄的資料彙整，僅供回診討論參考，不能取代醫師診斷。<template v-if="DAILY_TRACKING">營養數值為 AI 估算。目標值為 App 目前設定：碳水 {{ report.targets.carbsMin }}–{{ report.targets.carbsMax }} g、飽和脂肪 ≤ {{ report.targets.satFatMax }} g、飲水 ≥ {{ report.targets.hydrationMin }} cc、餐後活動 ≥ {{ report.targets.exerciseTarget }} 分/日、中等以上有氧 ≥ {{ report.targets.aerobicWeekTarget }} 分/週、肌力訓練 ≥ {{ report.targets.strengthWeekTarget }} 天/週。運動強度為使用者以講話測試自評。</template>
         </footer>
       </article>
     </div>

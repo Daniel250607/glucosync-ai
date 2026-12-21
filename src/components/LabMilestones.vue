@@ -4,6 +4,7 @@ import { LAB_FIELDS, URINE_QUALITATIVE, WEIGHT_LIMITS, getBaselineDate, labMeets
 import { averageIntake, evaluateLabs, summarizeDay } from '../services/gemini.js'
 import { getAiKey, todayKey } from '../firebase.js'
 import { sanitizeLabNumber, sanitizeQualitative } from '../data/labContext.js'
+import { DAILY_TRACKING } from '../data/features.js'
 import { RULES, ruleTargetsFor } from '../data/targetRules.js'
 import { parseBaselineLabs } from '../data/healthContextImport.js'
 import LabTrendChart from './LabTrendChart.vue'
@@ -126,8 +127,15 @@ function submit() {
   form.u_sugar = form.u_ketones = form.note = form.weight = ''
   labFormOpen.value = false
 }
-// The 16-field entry form stays folded until "新增檢驗結果" is pressed.
+// The 16-field entry form stays folded until "新增檢驗 / 體重" is pressed.
 const labFormOpen = ref(false)
+
+/** Delete one weight entry (e.g. typed on the wrong date); the latest remaining one becomes the current weight. */
+function removeWeight(date) {
+  if (!window.confirm(`確定要刪除 ${date} 的體重紀錄？`)) return
+  recordWeight(date, '')
+  showToast(`已刪除 ${date} 的體重`)
+}
 
 /** One lab record as short "name value" items for the history list. */
 function labRecordItems(l) {
@@ -252,8 +260,9 @@ async function runEvaluation() {
   }
   evaluating.value = true
   try {
-    const recentDays = recentIntakeDays(props.days)
-    intakeStats.value = averageIntake(recentDays)
+    // Without daily tracking old day records are left out: the evaluation uses the labs only.
+    const recentDays = DAILY_TRACKING ? recentIntakeDays(props.days) : []
+    intakeStats.value = recentDays.length ? averageIntake(recentDays) : null
     evaluation.value = await evaluateLabs({ apiKey, labs: props.labs, recentDays })
   } catch (err) {
     evalError.value = err.message || String(err)
@@ -311,7 +320,8 @@ function subTabClass(id) {
   <!-- Sub-tabs: phone a row on top; desktop (md+) a column on the left. -->
   <div class="space-y-4 md:flex md:items-start md:gap-4 md:space-y-0">
     <nav
-      class="grid grid-cols-4 gap-1 rounded-2xl bg-white p-1 shadow-sm ring-1 ring-slate-200 md:sticky md:top-32 md:w-36 md:shrink-0 md:grid-cols-1"
+      class="grid grid-cols-4 gap-1 rounded-2xl bg-white p-1 shadow-sm ring-1 ring-slate-200 md:sticky md:w-36 md:shrink-0 md:grid-cols-1"
+      :class="DAILY_TRACKING ? 'md:top-32' : 'md:top-20'"
       data-testid="lab-subtabs"
     >
       <button
@@ -445,7 +455,7 @@ function subTabClass(id) {
           data-testid="lab-form-toggle"
           @click="labFormOpen = !labFormOpen"
         >
-          {{ labFormOpen ? '收起' : '➕ 新增檢驗結果' }}
+          {{ labFormOpen ? '收起' : '➕ 新增檢驗 / 體重' }}
         </button>
       </div>
       <template v-if="labFormOpen">
@@ -487,7 +497,7 @@ function subTabClass(id) {
       </div>
       <p v-if="formError" class="mt-2 text-sm text-rose-600">{{ formError }}</p>
       <button class="mt-3 w-full rounded-xl bg-teal-700 py-3.5 font-semibold text-white active:bg-teal-800" @click="submit">
-        儲存檢驗結果
+        儲存
       </button>
       </template>
 
@@ -510,6 +520,22 @@ function subTabClass(id) {
           </details>
         </li>
       </ul>
+    </section>
+
+    <!-- Weight history (entered with the form above or in settings) -->
+    <section v-if="weightList.length" class="rounded-2xl bg-white p-4 shadow-sm ring-1 ring-slate-200" :class="subTabClass('records')" data-testid="weight-history">
+      <details>
+        <summary class="cursor-pointer text-sm font-semibold text-slate-800">
+          ⚖️ 體重紀錄（{{ weightList.length }} 筆，最新 {{ weightList[weightList.length - 1].kg }} kg）
+        </summary>
+        <ul class="mt-2 divide-y divide-slate-100 text-sm">
+          <li v-for="w in [...weightList].reverse()" :key="w.date" class="flex items-center gap-3 py-1.5">
+            <span class="flex-1 text-slate-700">{{ w.date }}</span>
+            <span class="font-medium tabular-nums text-slate-800">{{ w.kg }} kg</span>
+            <button type="button" class="rounded-lg px-3 py-2 text-xs text-rose-600 active:bg-rose-50" :aria-label="`刪除 ${w.date} 的體重`" @click="removeWeight(w.date)">刪除</button>
+          </li>
+        </ul>
+      </details>
     </section>
 
     <!-- Baseline entry (rarely changed, so below the follow-up records) -->
@@ -580,7 +606,7 @@ function subTabClass(id) {
     <!-- AI evaluation -->
     <section class="rounded-2xl bg-white p-4 shadow-sm ring-1 ring-slate-200" :class="subTabClass('targets')">
       <h2 class="font-semibold text-slate-800">🤖 AI 飲食階段評估</h2>
-      <p class="text-xs text-slate-500">根據最新檢驗與近 30 天飲食紀錄，動態調整下一階段飲食方向。</p>
+      <p class="text-xs text-slate-500">{{ DAILY_TRACKING ? '根據最新檢驗與近 30 天飲食紀錄' : '根據最新檢驗與歷次變化' }}，調整下一階段飲食方向。</p>
       <button
         class="mt-3 w-full rounded-xl bg-indigo-600 py-3.5 font-semibold text-white disabled:opacity-50 active:bg-indigo-700"
         :disabled="evaluating"

@@ -5,6 +5,7 @@ import {
   grokRequestBody,
   modelOverride,
   grokTimeoutMs,
+  labEvalPrompt,
   normalizeProvider,
   requestTimeoutMs,
   targetSafetyWarnings,
@@ -110,5 +111,23 @@ describe('targetSafetyWarnings', () => {
   })
   it('ignores empty fields (validation reports those)', () => {
     expect(targetSafetyWarnings({ carbsMin: '', carbsMax: null })).toEqual([])
+  })
+})
+
+describe('labEvalPrompt', () => {
+  const labs = [{ date: '2026-12-01', hba1c: 6.4 }]
+
+  it('without logged days says intake is unknown instead of sending zero averages', () => {
+    const text = labEvalPrompt({ labs, recentDays: [] })
+    expect(text).toContain('Actual intake is unknown')
+    expect(text).not.toContain('intake averages')
+    expect(text).not.toContain('eating habits')
+    expect(text).toContain('2026-12-01')
+  })
+
+  it('with logged days includes the intake averages', () => {
+    const text = labEvalPrompt({ labs, recentDays: [{ carbs_g: 150, saturated_fat_g: 12, meals_analyzed: 2, hydration_cc: 2000, exercise_min: 20 }] })
+    expect(text).toContain('average carbohydrates 150 g/day')
+    expect(text).not.toContain('Actual intake is unknown')
   })
 })

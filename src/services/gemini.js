@@ -818,10 +818,6 @@ export function targetSafetyWarnings(t = {}, rule = null) {
   return out
 }
 
-/**
- * Evaluate lab milestones against baseline, follow-up labs, and recent intake.
- * `recentDays` should be the logged days inside the recent 30-day window.
- */
 const hydrationScheduleSchema = {
   type: 'OBJECT',
   properties: {
@@ -867,26 +863,42 @@ export async function analyzeHydrationSchedule({ apiKey, currentWater, targetMin
   return generate({ apiKey, parts: [{ text }], schema: hydrationScheduleSchema, labs })
 }
 
-export async function evaluateLabs({ apiKey, labs, recentDays }) {
-  const intake = averageIntake(recentDays)
+/**
+ * Prompt for the lab evaluation. `recentDays` = the logged days inside the recent 30-day window; when it is
+ * empty (daily tracking off, or nothing logged) the model is told intake is unknown, never sent as 0 g.
+ */
+export function labEvalPrompt({ labs, recentDays = [] }) {
+  const days = Array.isArray(recentDays) ? recentDays : []
+  const hasIntake = days.length > 0
+  const intake = averageIntake(days)
   const band = hydrationBand()
-  const text = [
+  return [
     `Evaluate the follow-up lab results against the ${getBaselineDate() || 'recorded'} baseline and the 11-12 month targets, then propose the next dynamic dietary phase.`,
     'Baseline values, the latest value per field, trends and target status are in the LAB DATA block of the system instruction. Use the chronological follow-up records below for the trajectory between tests.',
     `Logged follow-up labs (chronological, sanitized; numeric values and urine dipstick grades only): ${JSON.stringify(followUpLabRecords(labs))}`,
-    `Recent 30-day intake averages (${intake.logged_days} days with records; each average uses only the days where that item was logged): average carbohydrates ${intake.avg_carbs_g} g/day and saturated fat ${intake.avg_saturated_fat_g} g/day over ${intake.macro_days} days with analyzed meals, average hydration ${intake.avg_hydration_cc} cc/day over ${intake.hydration_days} days with water logged, average exercise ${intake.avg_exercise_min} min/day over ${intake.logged_days} days. Days without records are missing data, not zero intake.`,
-    `Intake average object: ${JSON.stringify(intake)}`,
-    `Daily intake summaries inside that 30-day window: ${JSON.stringify(recentDays)}`,
-    `Sick days reported in that window (sick_day field in the summaries): ${(Array.isArray(recentDays) ? recentDays : []).filter((d) => d && d.sick_day).length}. Intake on sick days is not representative of usual habits; judge habits without them.`,
+    ...(hasIntake
+      ? [
+          `Recent 30-day intake averages (${intake.logged_days} days with records; each average uses only the days where that item was logged): average carbohydrates ${intake.avg_carbs_g} g/day and saturated fat ${intake.avg_saturated_fat_g} g/day over ${intake.macro_days} days with analyzed meals, average hydration ${intake.avg_hydration_cc} cc/day over ${intake.hydration_days} days with water logged, average exercise ${intake.avg_exercise_min} min/day over ${intake.logged_days} days. Days without records are missing data, not zero intake.`,
+          `Intake average object: ${JSON.stringify(intake)}`,
+          `Daily intake summaries inside that 30-day window: ${JSON.stringify(days)}`,
+          `Sick days reported in that window (sick_day field in the summaries): ${days.filter((d) => d && d.sick_day).length}. Intake on sick days is not representative of usual habits; judge habits without them.`,
+        ]
+      : [
+          'Meals, water and exercise are NOT logged in the app. Actual intake is unknown: do not state, estimate or criticise what the patient eats, drinks or does. Base the evaluation on the lab values and their trends only, and word dietary_adjustments as general advice for the values that are off target.',
+        ]),
     ...userConfigLines(),
     ...ruleTargetLines(ruleTargetsFor(labs)),
-    'Compare lab trends with these actual eating habits before suggesting a phase change.',
+    ...(hasIntake ? ['Compare lab trends with these actual eating habits before suggesting a phase change.'] : []),
     `The daily target NUMBERS are decided by the app's fixed rules above, not by you: never propose other numbers. If the user-configured targets differ from the rule-based ones, mention that the user can apply the rule-based targets on the lab page. Explain what the rules mean for this patient in carb_guidance and saturated_fat_guidance. Hydration stays in the weight-based range ${band.hydrationMin}-${band.hydrationMax} cc for ${band.userWeight} kg (never below 2000 cc).`,
-    'If labs are improving and the 30-day averages already sit inside the targets, you may suggest modest flexibility in food choices (for example a slightly larger multigrain rice serving inside the carb range or a planned weekend flex meal). If labs worsen or averages breach a limit, focus on which foods to change to get back inside the targets.',
+    `If labs are improving${hasIntake ? ' and the 30-day averages already sit inside the targets' : ''}, you may suggest modest flexibility in food choices (for example a slightly larger multigrain rice serving inside the carb range or a planned weekend flex meal). If labs worsen${hasIntake ? ' or averages breach a limit' : ''}, focus on which foods to change to get back inside the targets.`,
     'unlocking_summary: one or two Traditional Chinese sentences on whether meal portions can be increased safely inside the targets.',
     'Remember: never recommend ketogenic / zero-carb eating (SGLT-2 inhibitor; euDKA risk persists even if the latest U-Ketones in LAB DATA is negative); prioritize saturated fat over dietary cholesterol; keep hydration and sodium guidance.',
   ].join('\n')
-  return generate({ apiKey, parts: [{ text }], schema: labEvalSchema, labs })
+}
+
+/** Evaluate lab milestones against baseline, follow-up labs and (when logged) recent intake. */
+export async function evaluateLabs({ apiKey, labs, recentDays }) {
+  return generate({ apiKey, parts: [{ text: labEvalPrompt({ labs, recentDays }) }], schema: labEvalSchema, labs })
 }
 
 // ---------- Helpers ----------
